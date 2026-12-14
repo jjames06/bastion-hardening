@@ -68,6 +68,33 @@ jobs:
           $out | ForEach-Object { Write-Host $_ }
           if ($code -ne 0 -or -not ($out -match 'Bastion smoke load OK v')) { throw "Smoke load failed on 7 (exit $code)" }
 
+      - name: A damaged copy stops safely with the plain-words message
+        shell: powershell
+        run: |
+          # Error paths are part of the product: a changed file must stop Bastion before
+          # anything runs, and tell the customer in plain words that nothing changed and
+          # how to fix it. Runs on a throwaway copy in RUNNER_TEMP.
+          $ErrorActionPreference = 'Stop'
+          $copy = Join-Path $env:RUNNER_TEMP 'tamper'
+          New-Item -ItemType Directory -Path $copy | Out-Null
+          Copy-Item .\Bastion-Hardening.ps1, .\Bastion-Hardening.bat -Destination $copy
+          Copy-Item .\src -Destination (Join-Path $copy 'src') -Recurse
+          Add-Content -Path (Join-Path $copy 'src\Bastion.Dns.ps1') -Value '# changed'
+          foreach ($shellExe in 'powershell.exe', 'pwsh') {
+            $ErrorActionPreference = 'Continue'
+            $out = & $shellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $copy 'Bastion-Hardening.ps1') -BastionSmokeLoadOnly 2>&1
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            $out | ForEach-Object { Write-Host $_ }
+            if ($code -eq 0) { throw "$shellExe : a damaged copy must not start (exit 0)" }
+            foreach ($expected in 'Bastion stopped before changing any settings on your PC.', 'do not match the official release', 'Download Bastion again from https://www.operationlockedin.com/bastion', 'Details for support:') {
+              if (-not ($out -match [regex]::Escape($expected))) { throw "$shellExe : missing customer message text: $expected" }
+            }
+            if ($out -match 'smoke load OK') { throw "$shellExe : a damaged copy reported a successful load" }
+          }
+          # The last command run was the deliberately failing Bastion (exit 1); every check above
+          # passed, so end the step as a success explicitly.
+          exit 0
       - name: Pack release zip with the real packer
         shell: powershell
         run: |

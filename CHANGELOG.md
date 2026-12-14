@@ -26,6 +26,9 @@ recommended.
   Linux line endings, not a change to the code. The official release zip was not affected.
 - The release zip now uses standard folder separators, so it extracts correctly with any
   zip tool, not only Windows Explorer.
+- If Bastion's files are damaged or incomplete, Bastion now says in plain words that it stopped
+  before changing anything, and shows the three steps to fix it, including where to download
+  a fresh copy. The technical details are still shown below for support.
 
 ### Changed
 - The release build now checks every file against its integrity hash and test-loads the
@@ -39,8 +42,9 @@ corrected build, still named 16.0. The corrected build added: LAN firewall postu
 Level Authentication, "finish it yourself" banners, Windows-protected (DPAPI) undo data for
 known CVE fixes, a locked-down Bastion data folder, and faster scans. If you downloaded 16.0
 between 23 and 27 September 2026, you have the earlier build; 16.0.1 includes everything.
-Replacing a published zip without a new version number should not have happened, and the
-release process now prevents it.
+Replacing a published zip without a new version number should not have happened. Our release
+rules now forbid it, and GitHub now locks every published Bastion release so its files cannot
+be changed: every change ships as a new version with its own changelog entry.
 
 ## 16.0 - 2026-09-23
 
