@@ -31,6 +31,8 @@ screen is fine) and carry on only if the step says you can.
   (press Start, type `powershell`, right-click **Windows PowerShell**, choose **Run as
   administrator**). Keep that window open for the whole test. If you close it, paste the block
   from step 5 again before you use `Save-TestState` or `Compare-TestState`.
+- **Where Bastion keeps its files:** from 16.0.2, `C:\ProgramData\Bastion` (only SYSTEM and
+  Administrators can open it). Older versions used `C:\Temp\Bastion`.
 
 ## Part A: get a clean copy
 
@@ -157,7 +159,18 @@ screen is fine) and carry on only if the step says you can.
 
    Expected: a black console window opens, shows the Bastion banner with **16.0.2**, and then the
    main menu with groups REVIEW, CONFIGURE, EXECUTE, MAINTAIN, SAFETY and SYSTEM. There is no red
-   "Bastion stopped" message.
+   "Bastion stopped" message. The data folder shown is `C:\ProgramData\Bastion`. If this PC
+   had an older Bastion, a line should look like "Bastion now keeps its records in
+   C:\ProgramData\Bastion, a folder only administrators can change. It copied ... from the older
+   folder C:\Temp\Bastion." Write it down.
+
+10a. **Only one Bastion window.** Leave that window open and double-click
+   `Bastion-Hardening.bat` again (click **Yes**).
+
+   Expected: the second window shows a line that should look like "Another Bastion window is
+   already open on this PC (it may belong to another signed-in user). Bastion did not start
+   here, ..." and "Press any key to exit...". It never shows the main menu. Press a key to
+   close it. The first window still works.
 
 11. **Choose only the sections Undo can reverse.** Press `4` and Enter (Hardening sections).
     Then: press `N` and Enter (all off); press `1` (Firewall), `2` (HighRiskServices), `6` (DNS)
@@ -192,8 +205,9 @@ screen is fine) and carry on only if the step says you can.
     Protection**, select the system drive, **Configure**, **Turn on system protection**.
 
 14. **First Apply.** Press `8` and Enter. Answer the prompts and type `YES` (capitals) when
-    asked. (If Bastion first says "Bastion found an undo record from an older version", this PC
-    still has a record from an earlier Bastion: type `Y` and Enter, then carry on. Write it down.)
+   asked. (If Bastion first says "Bastion found an undo record from an older version", this PC
+    still has a record from an earlier Bastion. This test needs a fresh record, so type `Y` and
+    Enter, then carry on. Write it down.)
 
     Expected: a line for each of the four sections, ending in a SUMMARY with Applied, Already
     and Failed counts. Failed should be 0; if it is not, write down each line under
@@ -353,11 +367,11 @@ change you made yourself after the first Undo.
     `Remove-Item C:\BastionTest\spare-copy -Recurse -Force`.
 
 27. **Optional: a damaged undo record.** Bastion shows its data folder when you exit (main
-    menu `0`: a line should look like "Exiting Bastion. Files under: ..."; usually
-    `C:\Temp\Bastion`). In PowerShell run, using that folder:
+    menu `0`: a line should look like "Exiting Bastion. Files under: C:\ProgramData\Bastion").
+    In PowerShell run:
 
     ```powershell
-    Set-Content "C:\Temp\Bastion\Bastion-LastApply.json" "{ damaged"
+    Set-Content "C:\ProgramData\Bastion\Bastion-LastApply.json" "{ damaged"
     ```
 
     Start Bastion from `C:\BastionTest\bastion-hardening-v16.0.2`, press `9`, then `1`.
@@ -365,7 +379,52 @@ change you made yourself after the first Undo.
     Expected: red "Bastion's undo record could not be read (...)", then "Nothing was
     changed.", how to use Windows System Restore or the Recovery hubs instead, and that the
     file was left in place. Bastion does **not** ask for YES. Press a key, then `0` to exit.
-    Then delete the test file: `Remove-Item "C:\Temp\Bastion\Bastion-LastApply.json"`.
+    Then delete the test file: `Remove-Item "C:\ProgramData\Bastion\Bastion-LastApply.json"`.
+
+27a. **A save that does not work: Apply changes nothing in that part.** Close Bastion. In
+    PowerShell, stop administrators from adding files to the data folder for a moment:
+
+    ```powershell
+    icacls C:\ProgramData\Bastion /deny "*S-1-5-32-544:(OI)(CI)(WD,AD)"
+    Save-TestState before-savefail
+    ```
+
+    Start Bastion, check the four sections from step 11 are chosen, press `8`, type `YES`.
+
+    Expected: for each part, a red line that should look like "Windows Firewall: nothing was
+    changed. Bastion saves what it is about to change before it changes it, so Undo can put it
+    back, and that save did not work this time. What to do: restart the PC, start Bastion again
+    and run Apply again. ..." (and the same for High-risk services, DNS and Remote Desktop
+    lock). The SUMMARY lists them under Failures. Exit Bastion (`0`), then in PowerShell:
+
+    ```powershell
+    icacls C:\ProgramData\Bastion /remove:d "*S-1-5-32-544"
+    Save-TestState after-savefail
+    Compare-TestState before-savefail after-savefail
+    ```
+
+    Expected: the `icacls` line says it processed 1 file, and five lines that each end in
+    `same` (Apply changed nothing). If anything differs, that is a finding.
+
+27b. **Optional: a data folder Bastion did not make is never used.** Close Bastion. In
+    PowerShell:
+
+    ```powershell
+    Rename-Item C:\ProgramData\Bastion Bastion-real
+    New-Item -ItemType Directory -Path C:\ProgramData\Bastion | Out-Null
+    ```
+
+    Start Bastion. Expected: a yellow line that should look like "Bastion found a folder
+    C:\ProgramData\Bastion that it cannot trust: ... Bastion renamed it to Bastion.untrusted-(date)
+    and does not use anything in it". The main menu appears. Exit (`0`), then put the real
+    folder back:
+
+    ```powershell
+    Remove-Item C:\ProgramData\Bastion -Recurse -Force
+    Rename-Item C:\ProgramData\Bastion-real Bastion
+    ```
+
+    (The renamed `Bastion.untrusted-(date)` folder can be deleted after the test.)
 
 ## Part G: upgrade from 16.0 (the new question about older records)
 
@@ -408,25 +467,39 @@ question appears and that both answers do what they say. Do Parts A to F first.
     `C:\BastionTest\bastion-hardening-v16.0.2\Bastion-Hardening.bat`, check the same four
     sections are chosen (step 11) and press `8`.
 
+    (When 16.0.2 starts, a line should look like "Bastion now keeps its records in
+    C:\ProgramData\Bastion ... It copied Bastion-Config.json, Bastion-LastApply.json from the
+    older folder C:\Temp\Bastion. The originals were left there". That is the one-time copy of
+    16.0's files. Write it down.)
+
     Expected, before the YES prompt, yellow lines that should look like:
-    "Bastion found an undo record from an older version (16.0)." and "Did you run Undo after your
-    last Apply with that version?", then "Y = yes, set the old record aside and start fresh
-    (recommended if you are not sure: System Restore still works)." and "N = no, keep using it."
+    "Bastion found an undo record from an older version (16.0)." and "That version did not mark
+    its record as used after Undo, so Bastion cannot tell whether you already ran Undo with it.",
+    then "N = keep the record (recommended if you are not sure). Undo can still turn back on what
+    Bastion 16.0 turned off." with the note that a later Undo may also reverse changes you made
+    yourself, and "Y = set the record aside. Undo will no longer turn back on what Bastion 16.0
+    turned off; only System Restore can. Choose Y only if you are sure you already ran Undo.",
+    and "Nothing is changed until you type YES at the next step."
 
     Type `y` (lower case) and Enter. Expected: a line that should look like "Type a capital Y or
     capital N" and the question again. Nothing has changed yet.
 
-    Type `Y` and Enter. Expected: a line that should look like "The old undo record was set aside
-    as Bastion-LastApply.undone-(date and time).json in C:\Temp\Bastion (kept for support).
-    Bastion starts a new record." Then the usual YES prompt: type `YES`. Apply finishes with
-    Failed 0. In File Explorer, check that the `.undone-` file is in that folder.
+    Type `Y` and Enter (you did run Undo in step 29, so Y is right here). Expected: a line that
+    should look like "The old undo record will be set aside (kept for support) when you type
+    YES. If you cancel, it stays as it is." Then the restore point question and the YES prompt.
 
-    (If Bastion also says it copied older files from `C:\Temp` into `C:\Temp\Bastion`, that is
-    Bastion copying 16.0's files into its protected folder; the originals stay in `C:\Temp`.
-    Write the line down; it is expected.)
+    **Cancel first:** at the YES prompt type `NO`. In File Explorer, check that
+    `C:\ProgramData\Bastion` has **no** `.undone-` file and `Bastion-LastApply.json` is still
+    there. Press `8` again: the question comes again; type `Y`, then `YES`. Expected: a line that
+    should look like "The old undo record from 16.0 was set aside as
+    Bastion-LastApply.undone-(date and time).json (kept for support)." before anything changes,
+    then Apply finishes with Failed 0. Check that the `.undone-` file is now in
+    `C:\ProgramData\Bastion`.
 
-32. **Undo with 16.0.2 and check your change was kept.** Press `9`, `1`, type `YES`. Bastion
-    does **not** ask the older-record question again. Then in PowerShell:
+32. **Undo with 16.0.2 and check your change was kept.** Press `9`, `1`. Bastion does **not**
+    ask the older-record question again. Before the YES prompt it lists what it will put back
+    (a line should look like "Undo will put back what Bastion recorded before Apply:" followed by
+    services, firewall rules, DNS and Remote Desktop). Type `YES`. Then in PowerShell:
 
     ```powershell
     Save-TestState after-undo3
@@ -447,7 +520,8 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
     Start 16.0.2 and press `8`. Expected: the same question as in step 31. Type `N` and Enter.
     Expected: no "set aside" line; the YES prompt comes next. Type `YES`. Apply finishes with
-    Failed 0.
+    Failed 0. (In real use N is the recommended answer when you are not sure, because it keeps
+    your only undo; this step shows what N costs when you did already run Undo.)
 
 34. **Undo after N.** Press `9`, `1`, type `YES`. Then in PowerShell:
 
@@ -456,13 +530,35 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Compare-TestState before4 after-undo4
     ```
 
-    Expected: `services.csv` shows one difference: RemoteRegistry is **Manual** again, not
-    Disabled. Because you answered N, Bastion used the 16.0 record, which says RemoteRegistry
-    was Manual before the 16.0 Apply, so your own change from step 33 was undone. That is what N
-    means, and why the question recommends Y when you are not sure. The other four lines end in
-    `same`; any other difference is a finding.
+    Expected: before YES, the list Undo shows includes RemoteRegistry (Manual). After Undo,
+    `services.csv` shows one difference: RemoteRegistry is **Manual** again, not Disabled.
+    Because you answered N, Bastion used the 16.0 record, which says RemoteRegistry was Manual
+    before the 16.0 Apply, so your own change from step 33 was undone. That is exactly what the
+    N line warned about ("a later Undo may also reverse changes you made yourself"). The other
+    four lines end in `same`; any other difference is a finding.
 35. **Put things back.** Run `Set-Service -Name RemoteRegistry -StartupType Manual` (or the start
     type `before\services.csv` shows). Expected: no output.
+
+## Part H: Undo asks before it would turn Windows Firewall off
+
+36. **Turn the firewall off for Public networks, Apply, then Undo.** In PowerShell:
+
+    ```powershell
+    Set-NetFirewallProfile -Profile Public -Enabled False
+    ```
+
+    In Bastion (same four sections), press `8`, type `YES`. Apply turns the firewall back on.
+    Then press `9`, `1`.
+
+    Expected, before the YES prompt: yellow lines that should look like "Important: this undo
+    record says Windows Firewall was less protective before Apply:" and "- Public networks: the
+    firewall was OFF", then "Type OFF to put the firewall back exactly as recorded." and "Press
+    Enter (recommended) to keep Windows Firewall ON ...". Press Enter. Expected: "Windows
+    Firewall stays on with inbound blocked for those networks." Type `YES`. Undo finishes, and a
+    note should look like "Windows Firewall for Public networks was kept on with inbound blocked,
+    as you chose."
+
+    Check: `Get-NetFirewallProfile -Profile Public | Select-Object Enabled` shows `True`.
 
 ## Recording results
 

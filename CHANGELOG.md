@@ -10,9 +10,15 @@ always matches the zip name and this file.
 ## 16.0.2 - 2026-12-14
 
 **What this means for your PC:** 16.0.2 does not harden anything new. It changes how Apply
-records your settings from before Bastion changed them (the undo record), and how Undo puts
-them back. Installing 16.0.2 changes no Windows setting: your current settings, your Bastion
-choices and your saved undo record are all kept. Updating is safe and recommended,
+records your settings from before Bastion changed them (the undo record), how Undo puts
+them back, and where Bastion keeps its files. Installing 16.0.2 changes no Windows setting.
+Bastion now keeps its files in `C:\ProgramData\Bastion`, a folder only administrators can
+open. The first time it starts, it copies your saved choices and undo records there from
+the older folder (usually `C:\Temp\Bastion`), one file at a time, and only files that it
+can confirm no other Windows account could have changed. A file that fails that check is
+left where it was and not used, and Bastion tells you on screen: for saved choices that
+means Bastion starts with its default choices, and for an undo record it means Undo cannot
+reverse that older Apply (System Restore still can). Updating is safe and recommended,
 especially if you run Apply more than once or use Undo. Check the list under "Who should
 check what" if you ran Apply or the known CVE fixes more than once with 16.0, or if you use
 Print Spooler.
@@ -34,17 +40,59 @@ Print Spooler.
   Spooler back the way Bastion recorded it before Apply. If the undo record does not say,
   Undo leaves it as it is and tells you how to turn printing back on (Recovery, main menu 9 >
   2 Services > Print Spooler).
-- **You used Apply with 16.0 or 16.0.1 before:** the first time 16.0.2 finds that version's
-  undo record (or CVE undo record), it asks whether you ran Undo (or the CVE revert) after
-  your last Apply with that version. If you are not sure, answer Y: Bastion sets the old
-  record aside and starts fresh, and System Restore still works.
+- **You used Apply with 16.0 or 16.0.1 before:** those versions did not mark their undo
+  record as used after Undo, so the first time 16.0.2 finds one (or a CVE undo record) it
+  asks you what to do with it, once per Apply, before the YES prompt:
+  - **N, keep it** (recommended if you are not sure): Undo can still turn back on what that
+    version turned off. If you already ran Undo with that version, a later Undo may also
+    reverse changes you made yourself since then; Undo shows you its list first.
+  - **Y, set it aside:** Undo will no longer turn back on what that version turned off; only
+    System Restore can. Choose Y only if you are sure you already ran Undo. The file is kept
+    for support.
+  Nothing is renamed until you type YES for Apply; if you cancel, everything stays as it was.
 - **Undo records from 16.0 keep working.** For firewall groups saved by 16.0, Undo still
   turns on every incoming rule in the group, as 16.0 did, because those records do not say
   which rules were already off. Records from 16.0 also do not hold the firewall profile
   settings, so after Undo Windows Firewall stays on with incoming connections blocked by
   default; Undo says so. Records made by 16.0.2 are exact.
+- **You set up the daily Defender health check** (Recovery, main menu 9 > 6 > Defender > 5,
+  option 4) with an older version: it still runs a script from the old folder. Bastion tells
+  you at start. Remove it there (option 5) and install it again (option 4), and it runs from
+  the new folder.
 
 ### Security
+- **Bastion's data folder moved to `C:\ProgramData\Bastion`.** Bastion creates it with only
+  SYSTEM and Administrators allowed, set at the moment it is created, and before each use it
+  checks the folder and every folder above it: no links (junctions or symbolic links),
+  owned by Administrators or SYSTEM, and nobody else can rename or change it. If a folder
+  with that name is already there and fails the check, Bastion never uses it: it renames it
+  to `Bastion.untrusted-<date>` (kept for support), makes a new one and tells you. If it
+  cannot, Bastion stops before changing anything and says what to do. Before, Bastion used
+  `C:\Temp\Bastion`, which another Windows account could create first.
+- **Undo records are much harder to plant.** Before it uses an undo record, a CVE undo record
+  or your saved choices, Bastion opens the file once and checks, through that same open
+  file, that Administrators, SYSTEM or TrustedInstaller owns it, that no other account can
+  change it, and that no other program has it open for writing. If not, Bastion does not use
+  it and tells you: Undo and the CVE revert stop and change nothing, Apply moves the file
+  aside and starts a new record, and the file is kept for support. Every value in a record
+  is also checked before use (firewall settings, service and firewall group names from
+  Bastion's own lists, DNS addresses, Remote Desktop), and anything invalid is skipped with a
+  warning. Bastion writes each record to a new file that is locked from the moment it
+  exists, then swaps it in.
+- **Undo asks before it would turn Windows Firewall off.** If an undo record says the
+  firewall was off for a network type, or that incoming connections were allowed by
+  default, Undo says so plainly and asks first. Pressing Enter (recommended) keeps the
+  firewall on with incoming connections blocked; typing `OFF` puts it back exactly as
+  recorded. Everything else Undo restores is not affected. We added this because a real
+  "off before Bastion" is rare, while a planted record would want exactly that, and we
+  cannot rule out that a file in an older, less protected folder was changed before 16.0.2.
+- **Older files are copied one by one.** Your files from the older folder are not trusted
+  because of where they are: each file is checked on its own and copied into a new locked
+  file. The Follina backup (`ms-msdt-follina-backup.reg`) is restored only from a fresh,
+  locked copy that Bastion makes in its own folder right before it uses it.
+- **One Bastion window at a time.** If Bastion is already open on the PC (even for another
+  signed-in user), a second window says so plainly and does not start, so two windows can
+  never change settings or records at the same time.
 - Links that Bastion opens for you (motherboard, graphics driver and vendor support pages)
   are now fully checked before Windows opens them. Bastion only opens a plain `https://`
   web address with a normal host name: no other kinds of link, no addresses with spaces,
@@ -56,30 +104,20 @@ Print Spooler.
   a space, or a short name such as `C:\PROGRA~1`. If you saved one with an earlier version,
   Bastion now says so when it starts and uses the app's default location instead. A saved
   location on a drive that is not connected is kept for when the drive is back.
+- **Install folders.** A custom install location can no longer be inside `C:\Users\Public`,
+  go through a link (junction or symbolic link), be an existing folder that another account
+  owns or can change, or sit inside a folder another account could rename or replace.
+  Bastion names the folder, suggests one it would accept (for example `D:\BastionApps`) or
+  the app's default location, and gives you steps if programs are already installed in an
+  unsafe folder. A new install folder Bastion creates is locked from the moment it is
+  created: administrators can change it, everyone can read and run what is in it, like
+  Program Files. On a second drive (for example `D:`) whose top level every user may change,
+  Bastion can still create its own folder there, because they cannot rename or change the
+  folder Bastion made. A saved folder that fails these checks is not used: Bastion says so
+  when it starts, and that app uses its default location.
 - Undo records that hold your DNS, Remote Desktop and CVE settings stay protected by Windows
   (DPAPI) for the account that ran Apply. When Bastion cannot read a record, it never
   replaces it with a weaker copy.
-- Bastion's data folder and undo files are locked to SYSTEM and Administrators in a way that
-  also works on Windows in other languages, and they are now owned by Administrators.
-- **Records a standard account could have planted.** Before it reads an undo record, a CVE
-  undo record or your saved choices, Bastion now checks that Administrators, SYSTEM or
-  TrustedInstaller owns the file and that no other account can change it. If not, Bastion
-  does not use it and tells you: Undo and the CVE revert stop and change nothing, Apply moves
-  the file aside and starts a new record, and the file is kept for support. Every value in
-  a record is also checked before use (firewall settings, service and firewall group names
-  from Bastion's own lists, DNS addresses, Remote Desktop), and anything invalid is skipped
-  with a warning. Before, a record planted by a standard account could make Undo turn
-  Windows Firewall off.
-- **Data folder.** Bastion no longer keeps its data directly in `C:\Temp`, where any
-  signed-in account can write. It uses a locked-down folder named `Bastion` (usually
-  `C:\Temp\Bastion`). Files an older version left in `C:\Temp` are copied in once, only if
-  they pass the check above, and Bastion tells you; the originals are left where they are.
-- **Install folders.** A custom install location can no longer be inside `C:\Users\Public`,
-  go through a link (junction or symbolic link), or be an existing folder that a standard
-  account owns or can change; Bastion names the folder and suggests another. A new install
-  folder Bastion creates gets the same permissions as Program Files. A saved folder that
-  fails this check (for example a `BastionApps` folder an older version created) is not used:
-  Bastion says so when it starts and that app uses its default location.
 
 ### Fixed
 - **Undo after running Apply more than once.** Each Apply replaced the undo record instead
@@ -94,15 +132,13 @@ Print Spooler.
   (renamed, kept for support), so your next Apply starts a fresh record. Before, a later
   Undo could bring back settings from before an earlier Apply you had already undone, and
   undo changes you made yourself in between. Anything Undo could not restore stays recorded,
-  so you can try again. Records made by 16.0 and 16.0.1 do not say whether Undo already ran,
-  so when Bastion finds one it asks you once, before the YES prompt of Apply, Undo or the
-  known CVE fixes: "Did you run Undo after your last Apply with that version?" Y sets the old
-  record aside (kept for support) and starts fresh; this is the safe answer if you are not
-  sure, and System Restore still works. N keeps using it. Only a capital Y or N is accepted;
-  anything else asks again, and nothing changes until you answer.
+  so you can try again. For records made by 16.0 and 16.0.1, Bastion asks you (see "Who
+  should check what"). Only a capital N or Y is accepted; anything else asks again, and
+  nothing changes until you answer.
 - **Firewall profiles after Undo.** Apply turns Windows Firewall on for every network type
   and blocks incoming connections by default, but Undo never put those settings back. Apply
-  now records them and Undo restores them.
+  now records them and Undo restores them (and asks first before turning the firewall off,
+  see Security).
 - **Undo now tells you what it did.** Undo used to say "Undo finished" even when parts of it
   failed. It now checks every service, firewall rule, DNS and Remote Desktop step, ends with
   "restored N, could not restore M", and lists each item it could not restore with what to
@@ -122,15 +158,23 @@ Print Spooler.
   before it asks you to type YES. It moves a damaged record aside (kept for support) and
   tells you; if it cannot, it stops and says that nothing was changed. Undo and CVE revert
   stop before changing anything and tell you what to do instead.
-- **Apply stopped part way.** Bastion now saves what services, firewall, DNS and Remote
-  Desktop were like before it changes each of them, so if Apply is interrupted (Ctrl+C, a
-  crash or a power cut), Undo still knows how to put back what was already changed.
+- **Apply saves as it goes, and stops a part it cannot record.** Bastion saves what
+  services, firewall, DNS and Remote Desktop were like before it changes each of them, so if
+  Apply is interrupted (Ctrl+C, a crash or a power cut), Undo still knows how to put back
+  what was already changed. If that save does not work, Bastion does not change that part,
+  tells you in plain words what happened and what to do (restart the PC and run Apply
+  again), and lists it in the Apply summary.
 - **Undo stopped part way.** Each part Undo restores is taken out of the undo record, and
   only what is left is kept, even if Undo is interrupted. Running Undo again restores the
   rest and does not set again what you changed in between.
-- **Undo and firewall rules that are gone.** If Windows no longer has a firewall rule or
-  group Bastion recorded, or Bastion cannot read it, Undo now lists it under "could not
-  restore" and keeps it in the record, instead of skipping it without a word.
+- **A save cut off by a crash or power cut.** If Bastion was stopped in the middle of
+  swapping in a new record, the record could be missing. At the next start Bastion now puts
+  back the last complete copy, if it passes the same checks, and tells you.
+- **Undo and firewall rules that are gone.** If Windows no longer has a firewall rule
+  Bastion recorded (for example an update or an uninstall removed it), there is nothing to
+  turn back on: Undo now lists it once and takes it out of the undo record, instead of
+  saying "could not restore" every time. A group whose rules Bastion cannot read is listed
+  with the reason and kept, so you can try again.
 - **Restoring DNS from Recovery** (main menu 9 > Network > 4) now takes the restored DNS
   out of the undo record, as Undo does, so a later Undo does not set those old servers again.
 - **Saving records safely.** The undo record, the CVE undo record and your Bastion choices
@@ -144,14 +188,13 @@ Print Spooler.
   another account, Undo names the right account and says what to do; the rest of Undo still
   runs. When the record is simply damaged, Bastion says that instead. Known CVE fixes and CVE
   revert change nothing in that case and say why.
-- **A failed undo save** is now listed in the Apply summary, with what it means and what to
-  do, instead of a technical line in the log. A message that comes up more than once is
-  shown once, with how many times it happened.
+- A message that comes up more than once in the Apply summary is shown once, with how many
+  times it happened.
 - **One network adapter listed twice** in the saved DNS settings after an Apply with an
   older record. Fixed.
 - **Older data folders.** If Bastion kept its data directly in `C:\Temp` (the layout used by
   older versions), writing a log line could loop hundreds of times, slowing Bastion down and
-  filling the log. Fixed (and Bastion no longer uses that layout, see Security).
+  filling the log. Fixed (and Bastion no longer uses that folder, see Security).
 - **Typing YES.** Prompts that guard a big change say "Type YES (all caps)", but `yes` in
   lower case was also accepted. Now only `YES` confirms. `NO` or `N` still cancels.
 - **Getting Bastion straight from GitHub** (`git clone`, or **Code > Download ZIP**) no
@@ -167,14 +210,18 @@ Print Spooler.
 ### Changed
 - **Print Spooler and Undo:** Undo restores Print Spooler to its recorded start type instead
   of always turning it on (see "Who should check what").
-- Bastion restricts its data folder to SYSTEM and Administrators, and checks it can write
-  there, once per session instead of on every log line, so long runs are faster. If the
-  folder is deleted while Bastion runs, Bastion restricts it again when it creates it anew.
+- Bastion checks its data folder in full once per session and before each record it reads
+  or writes, instead of on every log line, so long runs are faster. If the folder is
+  deleted while Bastion runs, Bastion creates it again, locked from the start.
 - Every change to Bastion is now checked by automated tests on Windows PowerShell 5.1 and
   PowerShell 7, and by a code checker. The tests that drive Apply and Undo run only on
-  throwaway GitHub machines, never on a real PC.
+  throwaway GitHub machines, never on a real PC. New tests also run Bastion's real
+  permission checks on real folders, so a mistake in them cannot hide behind test stand-ins.
 - The release build now checks every file against its integrity hash and test-loads the
-  exact files that go into the zip before the zip is created.
+  exact files that go into the zip before the zip is created. The zip is built the same way
+  every time (same file order and file dates), and an automated build from the version tag
+  puts it, with a `SHA256SUMS.txt` file to check your download, on a draft release that we
+  review before we publish it.
 - This changelog is new and is included in the release zip.
 
 ### A note about 16.0

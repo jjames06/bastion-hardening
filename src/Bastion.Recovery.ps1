@@ -61,6 +61,45 @@ function Test-BastionUndoRecordHasWork {
     return $false
 }
 
+function Show-BastionUndoPreview {
+    <#
+    .SYNOPSIS
+      List, in plain words, what Undo is about to put back, before the YES prompt (16.0.2
+      review 3). Read only: it prints the record, it changes nothing.
+    #>
+    param($UndoData)
+    if ($null -eq $UndoData) { return }
+    Write-Host ""
+    Write-Host "  Undo will put back what Bastion recorded before Apply:" -ForegroundColor Cyan
+    $any = $false
+    $svc = @(@($UndoData.DisabledServices) | Where-Object { $_ -and $_.Name })
+    if ($svc.Count -gt 0) {
+        $any = $true
+        $list = @($svc | Select-Object -First 12 | ForEach-Object { "{0} ({1})" -f [string]$_.Name, [string]$_.Original })
+        $more = $(if ($svc.Count -gt 12) { (" and {0} more" -f ($svc.Count - 12)) } else { "" })
+        Write-Host ("    Services, back to their start type: {0}{1}" -f ($list -join ", "), $more) -ForegroundColor White
+    }
+    $groups = @(@($UndoData.FirewallGroups) | Where-Object { $_ })
+    if ($groups.Count -gt 0) {
+        $any = $true
+        Write-Host ("    Incoming firewall rules turned back on, in: {0}" -f ($groups -join ", ")) -ForegroundColor White
+    }
+    if (@(@($UndoData.FirewallProfilePriors) | Where-Object { $_ }).Count -gt 0) {
+        $any = $true
+        Write-Host "    Windows Firewall settings for each network type" -ForegroundColor White
+    }
+    $hasDns = $false
+    try { $hasDns = [bool]$UndoData.DnsSnapshotProtected -or [bool]$UndoData.DnsSnapshot } catch {}
+    if ($hasDns) { $any = $true; Write-Host "    DNS servers of your network adapters" -ForegroundColor White }
+    $hasRdp = $false
+    try { $hasRdp = [bool]$UndoData.RdpHostPriorProtected -or [bool]$UndoData.RdpHostPrior } catch {}
+    if ($hasRdp) { $any = $true; Write-Host "    Remote Desktop on this PC (allowed or not, and its service)" -ForegroundColor White }
+    if (-not $any) { Write-Host "    (nothing Bastion can put back automatically)" -ForegroundColor DarkGray }
+    $ts = ""
+    try { $ts = [string]$UndoData.Timestamp } catch {}
+    if ($ts) { Write-Host ("  Recorded: {0}. If you changed any of these yourself since then, Undo changes them back." -f $ts) -ForegroundColor DarkGray }
+}
+
 function Invoke-UndoHardening {
     Clear-BastionScreen
     Write-Header "UNDO LAST HARDENING"
@@ -121,6 +160,10 @@ function Invoke-UndoHardening {
         Wait-ForKey
         return
     }
+    # What Undo is about to put back, before YES (16.0.2 review 3), so the owner can stop it when
+    # an older record would also reverse changes they made themselves.
+    Show-BastionUndoPreview -UndoData $undoData
+
     # Defence in depth (16.0.2 review 3): a record that would turn Windows Firewall OFF, or let
     # inbound connections in by default, is rare for a real "before" state (Windows ships with it
     # on and inbound blocked, and Microsoft recommends against turning it off: "Manage Windows

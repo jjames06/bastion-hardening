@@ -450,7 +450,7 @@ function Import-BastionLegacyTempState {
         Write-Log ("Older copies were not used because {0} already has them: {1}" -f $dataDir, ($kept -join ", ")) -NoConsole
     }
     if ($refused.Count -gt 0) {
-        Write-Status ("Bastion did not copy these older files, because another Windows account could have changed them: {0}. They were left where they were and Bastion does not use them. Undo cannot reverse what they recorded; to go back to settings from before that older Apply, use System Restore." -f ($refused -join "; ")) "Warn"
+        Write-Status ("Bastion did not copy these older files, because another Windows account could have changed them: {0}. They were left where they were and Bastion does not use them. For your saved choices, Bastion starts with its default choices (check main menu 4). For an undo record, Undo cannot reverse that older Apply; System Restore still can." -f ($refused -join "; ")) "Warn"
     }
     if ($failed.Count -gt 0) {
         # Not marked done: the next start tries again.

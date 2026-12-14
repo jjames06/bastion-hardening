@@ -255,6 +255,19 @@ Describe "Undo: an undo record from 16.0 or 16.0.1" {
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
     }
 
+    It "review 3: before YES, Undo lists in plain words what it will put back" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        Set-Answers @("N")
+        $script:ShownAtYes = $null
+        Mock Read-ConfirmYes { $script:ShownAtYes = Get-ShownText; $false }
+        Invoke-UndoHardening
+        $script:ShownAtYes | Should -Match "Undo will put back what Bastion recorded before Apply"
+        $script:ShownAtYes | Should -Match ([regex]::Escape("Spooler (Automatic)"))
+        $script:ShownAtYes | Should -Match "DNS servers of your network adapters"
+        $script:ShownAtYes | Should -Match "Remote Desktop on this PC"
+        $script:ShownAtYes | Should -Match "If you changed any of these yourself since then, Undo changes them back"
+    }
+
     It "a 16.0.2 record goes straight to YES without the question" {
         Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
         Mock Read-ConfirmYes { $false }
