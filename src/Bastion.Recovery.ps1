@@ -1332,7 +1332,7 @@ function Show-RemoteFirewallGroupMenu {
         Write-Host "    Profile-level Inbound=Block from Bastion is not changed here." -ForegroundColor DarkGray
         Write-Host ""
         if ($WindowsDefaultOnly) {
-            Write-Host "    Enable turns on only the rules Windows itself turns on by default (for private networks)." -ForegroundColor DarkGray
+            Write-Host "    Enable turns on only the rules Windows itself turns on by default, never the whole group." -ForegroundColor DarkGray
             Write-Host ""
         }
         Write-Host "  1  Enable inbound rules (open this path)" -ForegroundColor Yellow
@@ -1632,7 +1632,7 @@ function Show-LanDiscoveryRecoveryMenu {
             "4" {
                 Write-Host ""
                 Write-Host "  Opens inbound rules for File and Printer Sharing, Network Discovery, and mDNS." -ForegroundColor Yellow
-                Write-Host "  Only the rules Windows itself turns on by default are turned on (for private networks)." -ForegroundColor DarkGray
+                Write-Host "  Only the rules Windows itself turns on by default are turned on, never the whole group." -ForegroundColor DarkGray
                 if (-not (Read-ConfirmYes -Prompt "  Type YES to enable all three LAN discovery groups")) {
                     Write-Host "  Cancelled." -ForegroundColor Yellow
                     Wait-ForKey "Press any key to return to LAN / discovery..."
