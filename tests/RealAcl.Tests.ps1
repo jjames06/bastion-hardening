@@ -340,15 +340,27 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
                 $script:BastionInstanceMutex.Dispose()
                 $script:BastionInstanceMutex = $null
             }
+            if ($script:BastionInstanceLockStream) {
+                $script:BastionInstanceLockStream.Dispose()
+                $script:BastionInstanceLockStream = $null
+            }
         }
+        # Review 4: the primary lock is a file in a checked admin-only data folder (real check here).
+        $lockParent = Join-Path $TestDrive "lockdir"
+        & $script:RealNewItem -ItemType Directory -Path $lockParent -Force | Out-Null
+        $init = Initialize-BastionDataFolder -Path (Join-Path $lockParent "Bastion")
+        $init.Ok | Should -BeTrue -Because ("the test lock folder must pass the real check: " + $init.Message)
+        $script:LockDir = $init.Path
+        $script:LockFile = Join-Path $script:LockDir "Bastion.instance.lock"
     }
     AfterEach { Reset-Instance }
     AfterAll { $script:BastionInstanceMutexName = $script:SavedMutexName }
 
     It "the first window gets the lock, owned by Administrators with SYSTEM and Administrators only" {
         $script:BastionInstanceMutexName = New-TestMutexName
-        $r = Enter-BastionSingleInstance
+        $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
         $r.Ok | Should -BeTrue
+        $script:BastionInstanceLockStream | Should -Not -BeNullOrEmpty -Because "the lock file is the primary lock (review 4)"
         if ($PSVersionTable.PSEdition -eq "Desktop") { $sec = $script:BastionInstanceMutex.GetAccessControl() } else { $sec = [System.Threading.ThreadingAclExtensions]::GetAccessControl($script:BastionInstanceMutex) }
         $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
         $ids = @($sec.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
@@ -372,10 +384,12 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
         $h = $ps.BeginInvoke()
         try {
             $held.WaitOne(15000) | Should -BeTrue
-            $r = Enter-BastionSingleInstance
+            $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
             $r.Ok | Should -BeFalse
             $r.Message | Should -Match "Another Bastion window is already open on this PC"
+            $r.Message | Should -Match "sign out the other accounts"
             $script:BastionInstanceMutex | Should -BeNullOrEmpty
+            $script:BastionInstanceLockStream | Should -BeNullOrEmpty -Because "the lock file is let go again when Bastion does not start"
         } finally {
             [void]$release.Set(); [void]$ps.EndInvoke($h); $ps.Dispose()
         }
@@ -389,11 +403,11 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
         [void]$ps.AddScript({ param($n, $sec, $open) $m = & ([scriptblock]::Create($open)) $n $sec; [void]$m.WaitOne(); $script:KeepAlive = $m }).AddArgument($name).AddArgument((New-BastionLikeMutexSecurity)).AddArgument([string]$script:OpenLikeBastion)
         [void]$ps.Invoke()
         try {
-            (Enter-BastionSingleInstance).Ok | Should -BeTrue
+            (Enter-BastionSingleInstance -LockDirectory $script:LockDir).Ok | Should -BeTrue
         } finally { $ps.Dispose() }
     }
 
-    It "a name another account made first stops Bastion, and says so plainly (fail closed)" {
+    It "review 4: a mutex name another account made first no longer blocks an administrator who holds the lock file; it is mentioned once" {
         $name = New-TestMutexName
         $script:BastionInstanceMutexName = $name
         $sec = New-Object System.Security.AccessControl.MutexSecurity
@@ -402,10 +416,42 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
         $created = $false
         if ($PSVersionTable.PSEdition -eq "Desktop") { $squat = New-Object System.Threading.Mutex($false, $name, [ref]$created, $sec) } else { $squat = [System.Threading.MutexAcl]::Create($false, $name, [ref]$created, $sec) }
         try {
-            $r = Enter-BastionSingleInstance
-            $r.Ok | Should -BeFalse
-            $r.Message | Should -Match "Another program"
-            $r.Message | Should -Match "nothing on your PC was changed"
+            $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
+            $r.Ok | Should -BeTrue
+            $r.Notice | Should -Match "another account"
+            $r.Notice | Should -Match "cannot stop Bastion"
+            $script:BastionInstanceLockStream | Should -Not -BeNullOrEmpty
+            $script:BastionInstanceMutex | Should -BeNullOrEmpty -Because "a mutex another account owns is never used"
         } finally { $squat.Dispose() }
+    }
+
+    It "review 4: a lock file already held (another Bastion window) stops Bastion, with 'sign out other accounts'" {
+        $script:BastionInstanceMutexName = New-TestMutexName
+        $other = [System.IO.File]::Open($script:LockFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
+            $r.Ok | Should -BeFalse
+            $r.Message | Should -Match "Another Bastion window is already open"
+            $r.Message | Should -Match "sign out the other accounts on this PC"
+            $script:BastionInstanceLockStream | Should -BeNullOrEmpty
+        } finally { $other.Dispose() }
+        (Enter-BastionSingleInstance -LockDirectory $script:LockDir).Ok | Should -BeTrue -Because "the lock is free once the other window closes"
+    }
+
+    It "review 4: the lock file is created inside the admin-only folder with only SYSTEM and Administrators" {
+        $script:BastionInstanceMutexName = New-TestMutexName
+        (Enter-BastionSingleInstance -LockDirectory $script:LockDir).Ok | Should -BeTrue
+        $ids = @((Get-Acl -LiteralPath $script:LockFile).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
+        ($ids -join ",") | Should -Be "S-1-5-18,S-1-5-32-544"
+    }
+
+    It "review 4: a data folder that fails the check never gets a lock file (fail closed)" {
+        $script:BastionInstanceMutexName = New-TestMutexName
+        $plain = Join-Path $TestDrive "plainlock\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path $plain -Force | Out-Null
+        $r = Enter-BastionSingleInstance -LockDirectory $plain
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match "nothing on your PC was changed"
+        Test-Path -LiteralPath (Join-Path $plain "Bastion.instance.lock") | Should -BeFalse
     }
 }

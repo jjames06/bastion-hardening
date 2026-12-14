@@ -52,9 +52,27 @@
 # -----------------------------------------------------------------------------
 # One Bastion window at a time (16.0.2 review 3)
 # -----------------------------------------------------------------------------
-# The held mutex for this process (released by Windows when Bastion closes, even after a crash).
+# The held lock file and mutex for this process (Windows releases both when Bastion closes, even
+# after a crash).
+$script:BastionInstanceLockStream = $null
+$script:BastionInstanceLockFileName = "Bastion.instance.lock"
 $script:BastionInstanceMutex = $null
 $script:BastionInstanceMutexName = "Global\OperationLockedIn.Bastion.SingleInstance"
+# Plain words shown once at start when the mutex name was taken by another account (or $null).
+$script:BastionInstanceNotice = $null
+
+function Test-BastionSharingViolation {
+    <# True when an exception (or one it wraps) is "the file is in use" (sharing or lock violation). #>
+    param($Exception)
+    $e = $Exception
+    while ($e) {
+        # 0x80070020 ERROR_SHARING_VIOLATION and 0x80070021 ERROR_LOCK_VIOLATION, as signed HRESULTs.
+        $h = [int]$e.HResult
+        if ($e -is [System.IO.IOException] -and ($h -eq -2147024864 -or $h -eq -2147024863)) { return $true }
+        $e = $e.InnerException
+    }
+    return $false
+}
 
 function Enter-BastionSingleInstance {
     <#
@@ -62,18 +80,42 @@ function Enter-BastionSingleInstance {
       Make sure no other Bastion window is open on this PC (any signed-in user), so two windows
       can never Apply, Undo or write records at the same time.
     .DESCRIPTION
-      WHAT: Creates or opens the named mutex Global\OperationLockedIn.Bastion.SingleInstance and
-            takes it without waiting. Global: one name for every session on the PC (Microsoft,
-            "Kernel object namespaces": an app that must run once across all sessions uses the
-            global namespace). Created with permissions for SYSTEM and Administrators only and
-            owner Administrators, so a standard account cannot open Bastion's lock.
-            A standard account can still create that name first (any process may create global
-            mutexes) to stop Bastion starting. That is detected (the lock is then not owned by
-            Administrators or SYSTEM, or cannot be opened) and the message says so; Bastion still
-            does not start, because it cannot rule out another Bastion window.
-            A lock left by a Bastion that crashed is "abandoned" and is simply taken over.
-      RETURN: @{ Ok = [bool]; Message = [string] or $null }. Never throws.
+      PRIMARY LOCK (16.0.2 review 4, M1): the file Bastion.instance.lock inside Bastion's data
+            folder, opened with FileShare.None (Microsoft: "Any request to open the file (by this
+            process or another process) will fail until the file is closed", FileShare, updated
+            2026-08-13). The data folder is checked first (Test-BastionDataFolderTrusted): only
+            SYSTEM and Administrators can create or open anything in it, so a standard account
+            cannot create or hold this file. Microsoft recommends exactly this against a squatted
+            mutex: "a malicious user can create this mutex before you do and prevent your
+            application from starting ... Alternatively, you can use a file for this purpose"
+            (CreateMutexW, updated 2024-11-20). All pages read December 14, 2026.
+      SECOND LAYER: the named mutex Global\OperationLockedIn.Bastion.SingleInstance (SYSTEM and
+            Administrators only, owner Administrators). Any account can create a Global\ mutex
+            name first ("Kernel object namespaces", updated 2025-04-15). When that name belongs to
+            another account, or cannot be opened, Bastion no longer refuses to start: it already
+            holds the lock file, which that account cannot touch, so it carries on and says so
+            once. When the mutex is held by an administrator's process (for example an older
+            16.0.2 draft that had no lock file), Bastion still stops.
+            A lock left by a Bastion that crashed is released by Windows (file) or "abandoned"
+            (mutex) and is simply taken over.
+      RETURN: @{ Ok = [bool]; Message = [string] or $null; Notice = [string] or $null }. Never throws.
     #>
+    param([string]$LockDirectory = ([string]$script:Config.LogDirectory))
+    $other = "Another Bastion window is already open on this PC (it may belong to another signed-in user). Bastion did not start here, so the two windows cannot change settings at the same time. Close this window and finish in the other one. If you cannot find it, sign out the other accounts on this PC (or restart it), then start Bastion again."
+    $closedText = "Bastion did not start, and nothing on your PC was changed. It could not check whether another Bastion window is open ({0}). Close any other Bastion window, sign out the other accounts on this PC (or restart it), then start Bastion again."
+    if ([string]::IsNullOrWhiteSpace($LockDirectory)) { return @{ Ok = $false; Message = ($closedText -f "its data folder is not ready"); Notice = $null } }
+    $folder = Test-BastionDataFolderTrusted -Path $LockDirectory
+    if (-not $folder.Ok) { return @{ Ok = $false; Message = ($closedText -f ("its data folder is not safe: {0}" -f $folder.Reason)); Notice = $null } }
+    $lockPath = Join-Path $LockDirectory $script:BastionInstanceLockFileName
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    } catch {
+        if (Test-BastionSharingViolation -Exception $_.Exception) { return @{ Ok = $false; Message = $other; Notice = $null } }
+        return @{ Ok = $false; Message = ($closedText -f $_.Exception.Message); Notice = $null }
+    }
+    $squatText = "A program running as another account has taken the name Bastion used, in earlier versions, to keep to one window. That cannot stop Bastion now (it uses a lock only administrators can touch), but it is unusual. If you did not expect it, run a full Microsoft Defender scan."
+    $notice = $null
     try {
         $sec = New-Object System.Security.AccessControl.MutexSecurity
         $sec.SetAccessRuleProtection($true, $false)
@@ -83,34 +125,47 @@ function Enter-BastionSingleInstance {
         }
         $sec.SetOwner($sids[1])
         $created = $false
-        if ($PSVersionTable.PSEdition -eq "Desktop") {
-            $m = New-Object System.Threading.Mutex($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
-        } else {
-            $m = [System.Threading.MutexAcl]::Create($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
+        $m = $null
+        try {
+            if ($PSVersionTable.PSEdition -eq "Desktop") {
+                $m = New-Object System.Threading.Mutex($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
+            } else {
+                $m = [System.Threading.MutexAcl]::Create($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
+            }
+        } catch {
+            # The name exists and this account may not open it: another account made it first.
+            $m = $null
+            $notice = $squatText
+            Write-Log ("Single-instance mutex could not be opened ({0}); the lock file is held, so Bastion continues" -f $_.Exception.Message) -Level Warning -NoConsole
         }
-        if (-not $created) {
+        if ($m -and -not $created) {
             $owner = $null
             try {
                 if ($PSVersionTable.PSEdition -eq "Desktop") { $o = $m.GetAccessControl() } else { $o = [System.Threading.ThreadingAclExtensions]::GetAccessControl($m) }
                 $owner = [string]$o.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
             } catch { $owner = $null }
             if ($owner -and @("S-1-5-32-544", "S-1-5-18") -notcontains $owner) {
-                $m.Dispose()
-                return @{ Ok = $false; Message = ("Bastion did not start, and nothing on your PC was changed. Another program, running as {0}, is holding the name Bastion uses to make sure only one Bastion window is open. Restart the PC and start Bastion again. If this message comes back, tell us at https://www.operationlockedin.com/bastion." -f (Get-BastionAccountLabel -Sid $owner)) }
+                $m.Dispose(); $m = $null
+                $notice = $squatText
+                Write-Log ("Single-instance mutex is owned by {0}; the lock file is held, so Bastion continues" -f $owner) -Level Warning -NoConsole
             }
         }
-        $got = $false
-        try { $got = $m.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
-        if (-not $got) {
-            $m.Dispose()
-            return @{ Ok = $false; Message = "Another Bastion window is already open on this PC (it may belong to another signed-in user). Bastion did not start here, so the two windows cannot change settings at the same time. Close this window, finish in the other one, then start Bastion again if you need it." }
+        if ($m) {
+            $got = $false
+            try { $got = $m.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+            if (-not $got) {
+                $m.Dispose()
+                $fs.Dispose()
+                return @{ Ok = $false; Message = $other; Notice = $null }
+            }
+            $script:BastionInstanceMutex = $m
         }
-        $script:BastionInstanceMutex = $m
-        return @{ Ok = $true; Message = $null }
-    } catch [System.UnauthorizedAccessException] {
-        return @{ Ok = $false; Message = "Bastion did not start, and nothing on your PC was changed. Another program is holding the name Bastion uses to make sure only one Bastion window is open, and Bastion cannot open it. Restart the PC and start Bastion again. If this message comes back, tell us at https://www.operationlockedin.com/bastion." }
+        $script:BastionInstanceLockStream = $fs
+        $script:BastionInstanceNotice = $notice
+        return @{ Ok = $true; Message = $null; Notice = $notice }
     } catch {
-        return @{ Ok = $false; Message = ("Bastion did not start, and nothing on your PC was changed. It could not check whether another Bastion window is open ({0}). Close any other Bastion window, then start Bastion again." -f $_.Exception.Message) }
+        if ($fs) { try { $fs.Dispose() } catch { $fs = $null } }
+        return @{ Ok = $false; Message = ($closedText -f $_.Exception.Message); Notice = $null }
     }
 }
 
@@ -264,39 +319,76 @@ function Initialize-BastionDataFolder {
     $key = $p.ToLowerInvariant()
     $notice = $null
     $failText = "Bastion stopped before changing anything on your PC. It could not set up its data folder {0} safely: {1}. Restart the PC and start Bastion again. If this message comes back, download Bastion again from https://www.operationlockedin.com/bastion and contact us there."
+    # Review 4 (M2): the move aside is one rename; when Windows refuses it, nothing was changed.
+    $moveFailText = "Bastion stopped before changing anything on your PC. A folder {0} is already there, Bastion does not trust it ({1}), and Windows would not let Bastion move it aside ({2}); usually another program or another signed-in account has a file in it open. Nothing was changed. What to do: sign out every other account on this PC (or restart it), sign in as an administrator, delete the folder {0}, then start Bastion again."
     try {
-        $exists = $false
-        try { $exists = $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction Stop) } catch { $exists = $false }
-        if ($exists) {
-            $check = Test-BastionDataFolderTrusted -Path $p
-            if ($check.Ok) {
+        # Two rounds (review 4, L4): if another account creates the folder between Bastion's check
+        # and its create, the second round moves that folder aside too, on the same run. If it is
+        # still not safe after that, Bastion stops (fail closed).
+        for ($round = 1; $round -le 2; $round++) {
+            $exists = $false
+            try { $exists = $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction Stop) } catch { $exists = $false }
+            if ($exists) {
+                $check = Test-BastionDataFolderTrusted -Path $p
+                if ($check.Ok) {
+                    $script:BastionDataFolderVerified = $key
+                    if ($notice) { $script:BastionDataFolderNotice = $notice }
+                    return @{ Ok = $true; Path = $p; Message = $notice }
+                }
+                $aside = "{0}.untrusted-{1}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss")
+                $n = 1
+                while (Test-Path -LiteralPath $aside) { $n++; $aside = "{0}.untrusted-{1}-{2}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss"), $n }
+                try {
+                    Move-BastionFolderAside -Path $p -Destination $aside
+                } catch {
+                    $script:BastionDataFolderVerified = $null
+                    $why = $_.Exception.Message
+                    if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+                    return @{ Ok = $false; Path = $p; Message = ($moveFailText -f $p, $check.Reason, $why) }
+                }
+                $notice = ("Bastion found a folder {0} that it cannot trust: {1}. Another Windows account may have made it. Bastion renamed it to {2} and does not use anything in it; it is kept only for support. Bastion made a new data folder that only administrators can change." -f $p, $check.Reason, (Split-Path -Leaf $aside))
+            }
+            [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+            $check2 = Test-BastionDataFolderTrusted -Path $p
+            if ($check2.Ok) {
                 $script:BastionDataFolderVerified = $key
-                return @{ Ok = $true; Path = $p; Message = $null }
+                if ($notice) { $script:BastionDataFolderNotice = $notice }
+                return @{ Ok = $true; Path = $p; Message = $notice }
             }
-            $aside = "{0}.untrusted-{1}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss")
-            $n = 1
-            while (Test-Path -LiteralPath $aside) { $n++; $aside = "{0}.untrusted-{1}-{2}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss"), $n }
-            try {
-                Move-Item -LiteralPath $p -Destination $aside -ErrorAction Stop
-            } catch {
+            if ($round -ge 2) {
                 $script:BastionDataFolderVerified = $null
-                return @{ Ok = $false; Path = $p; Message = ($failText -f $p, ("a folder with that name is already there and Bastion does not trust it ({0}), and it could not be moved aside ({1})" -f $check.Reason, $_.Exception.Message)) }
+                return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $check2.Reason) }
             }
-            $notice = ("Bastion found a folder {0} that it cannot trust: {1}. Another Windows account may have made it. Bastion renamed it to {2} and does not use anything in it; it is kept only for support. Bastion made a new data folder that only administrators can change." -f $p, $check.Reason, (Split-Path -Leaf $aside))
+            # No Write-Log here: logging needs this folder (it would run this check again).
         }
-        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
-        $check2 = Test-BastionDataFolderTrusted -Path $p
-        if (-not $check2.Ok) {
-            $script:BastionDataFolderVerified = $null
-            return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $check2.Reason) }
-        }
-        $script:BastionDataFolderVerified = $key
-        if ($notice) { $script:BastionDataFolderNotice = $notice }
-        return @{ Ok = $true; Path = $p; Message = $notice }
+        $script:BastionDataFolderVerified = $null
+        return @{ Ok = $false; Path = $p; Message = ($failText -f $p, "it could not be made safe") }
     } catch {
         $script:BastionDataFolderVerified = $null
         return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $_.Exception.Message) }
     }
+}
+
+function Move-BastionFolderAside {
+    <#
+    .SYNOPSIS
+      Rename a folder that Bastion does not trust (16.0.2 review 4, M2).
+    .DESCRIPTION
+      [System.IO.Directory]::Move. Microsoft documents that it throws IOException when the folder
+      or a file in it is being used by another process, when the destination exists or is on
+      another volume, and UnauthorizedAccessException without permission
+      (learn.microsoft.com/en-us/dotnet/api/system.io.directory.move, updated 2026-07-01, read
+      December 14, 2026). That page does not promise the move is atomic (its Remarks describe it
+      as create, move contents, delete). On Windows it is one Win32 MoveFile call in both runtimes
+      Bastion supports: .NET (dotnet/runtime, FileSystem.Windows.cs, MoveDirectory) and .NET
+      Framework for Windows PowerShell 5.1 (microsoft/referencesource, mscorlib/system/io/
+      directory.cs, InternalMove), both read December 14, 2026; MoveFile on the same volume
+      renames the folder as a whole. The destination is a sibling in C:\ProgramData, so it is the
+      same volume. Move-Item, by contrast, may copy and delete. Throws on failure; the caller then
+      changes nothing and tells the administrator what to do.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Destination)
+    [System.IO.Directory]::Move($Path, $Destination)
 }
 
 function Resolve-BastionLogDirectory {
@@ -685,16 +777,45 @@ function Write-BastionSessionSnapshot {
     }
 }
 
-function Test-BastionDefenderHealthTaskLocation {
+function Test-BastionDefenderTaskOutsideDataFolder {
     <#
     .SYNOPSIS
-      Warn when the optional daily Defender health task (it runs as SYSTEM) still starts a
-      script from outside the current data folder, for example C:\Temp\Bastion from an older
-      version. Read only (Get-ScheduledTask); never changes the task.
+      True unless the daily Defender health task runs exactly what Install-BastionDefenderHealthTask
+      registers: one action, Windows PowerShell from System32, running
+      Bastion-DefenderUpdateHealth.ps1 from Bastion's data folder with the same arguments. Anything
+      else (for example C:\Temp\Bastion from an older version, or a data-folder path that only
+      appears somewhere in the arguments) counts as outside. Pure (reads the task object).
+    #>
+    param($Task, [string]$DataDir)
+    $dir = ([string]$DataDir).TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($dir)) { return $true }
+    $actions = @(@($Task.Actions) | Where-Object { $null -ne $_ })
+    if ($actions.Count -ne 1) { return $true }
+    $wantArgs = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f (Join-Path $dir "Bastion-DefenderUpdateHealth.ps1")
+    $wantExe = Join-Path ([string]$env:SystemRoot) "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $argsOk = [string]::Equals(([string]$actions[0].Arguments).Trim(), $wantArgs, [StringComparison]::OrdinalIgnoreCase)
+    $exeOk = [string]::Equals(([string]$actions[0].Execute).Trim(), $wantExe, [StringComparison]::OrdinalIgnoreCase)
+    return (-not ($argsOk -and $exeOk))
+}
+
+function Resolve-BastionOldDefenderHealthTask {
+    <#
+    .SYNOPSIS
+      At start: when the daily Defender health task an older Bastion set up still runs a script
+      as SYSTEM from an older folder (for example C:\Temp\Bastion), explain the risk plainly and
+      ask (capital Y or N) what to do. Never silently, and never leaves a SYSTEM task pointing at
+      a folder other accounts may change (16.0.2 review 4, H2).
     .DESCRIPTION
-      WHY (16.0.2 review 3): a script that runs as SYSTEM must live where only administrators can
-            change it. Reinstalling the task from Bastion writes the script into
-            %ProgramData%\Bastion and points the task there.
+      Y (recommended): Install-BastionDefenderHealthTask writes a new locked copy of the script
+         into the checked data folder and points the task there; the copy is read back through
+         Read-BastionTrustedRecordText and the task is read again. If either check fails, the
+         task is turned off instead.
+      N (or no valid answer): the old task is turned off (Disable-ScheduledTask). It stays off
+         until the owner installs it again (Recovery, main menu 9 > 6 > Defender > 5, option 4).
+      An old task that is already turned off is only mentioned.
+      WHY: a script that runs as SYSTEM must live where only administrators can change it. On a
+         default Windows install, any signed-in account can create folders at the root of C:\,
+         so C:\Temp may be one that a standard account made and can change.
     #>
     try {
         $path = $script:BastionDefenderHealthTaskPath; if (-not $path) { $path = "\" }
@@ -702,9 +823,51 @@ function Test-BastionDefenderHealthTaskLocation {
         $task = Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction SilentlyContinue
         if (-not $task) { return }
         $dir = ([string]$script:Config.LogDirectory).TrimEnd('\')
-        $args0 = (@($task.Actions) | ForEach-Object { [string]$_.Arguments }) -join " "
-        if ($dir -and $args0.IndexOf($dir + "\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
-        Write-Status ("The daily Defender health task that an older Bastion set up still runs a script from an older folder, as SYSTEM. To move it to {0}, a folder only administrators can change: Recovery (main menu 9) > 6 > Defender > 5, choose 5 to remove the task, then 4 to install it again." -f $dir) "Warn"
+        if (-not (Test-BastionDefenderTaskOutsideDataFolder -Task $task -DataDir $dir)) { return }
+        $runs = (@($task.Actions) | ForEach-Object { [string]$_.Arguments }) -join " "
+        if ([string]$task.State -eq "Disabled") {
+            Write-Status ("The daily Defender health task from an older Bastion is turned off. It points at an older folder, so it stays off. To use it again: Recovery (main menu 9) > 6 > Defender > 5, choose 5 to remove it, then 4 to install it into {0}." -f $dir) "Info"
+            return
+        }
+        Write-Host ""
+        Write-Host "  Important: a security risk from an older Bastion" -ForegroundColor Yellow
+        Write-Host "  An older Bastion set up a daily Defender check that runs as SYSTEM, the most powerful account" -ForegroundColor White
+        Write-Host "  in Windows, from a folder that other accounts on this PC may be able to change:" -ForegroundColor White
+        Write-Host ("    {0}" -f $runs) -ForegroundColor DarkGray
+        Write-Host "  A program running as a standard account could change that script, and Windows would then run" -ForegroundColor White
+        Write-Host "  it with full control of this PC." -ForegroundColor White
+        Write-Host ("  Y (recommended): Bastion writes a fresh copy into {0}, a folder only administrators can" -f $dir) -ForegroundColor White
+        Write-Host "     change, checks it, and points the task there. The check keeps working as before." -ForegroundColor White
+        Write-Host "  N: Bastion turns the old task off. It stays off until you install it again" -ForegroundColor White
+        Write-Host "     (Recovery, main menu 9 > 6 > Defender > 5, option 4)." -ForegroundColor White
+        $answer = Read-BastionExactYesNo -Prompt "  Type Y to move it, or N to turn it off"
+        if ($answer -eq "Y") {
+            $moved = $false
+            $why = ""
+            try {
+                $scriptPath = Install-BastionDefenderHealthTask
+                $read = Read-BastionTrustedRecordText -Path $scriptPath
+                $again = Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction Stop
+                if ($read.State -ne "Ok") { $why = ("the new copy did not pass Bastion's check ({0})" -f $read.Detail) }
+                elseif (Test-BastionDefenderTaskOutsideDataFolder -Task $again -DataDir $dir) { $why = "the task still points at the old folder" }
+                else { $moved = $true }
+            } catch { $why = $_.Exception.Message }
+            if ($moved) {
+                Write-Status ("The daily Defender health task now runs a locked copy from {0}. The old script was left where it was; you can delete it." -f $dir) "Applied"
+                return
+            }
+            Write-Status ("Bastion could not move the task safely ({0}), so it turns the task off instead." -f $why) "Warn"
+        } elseif ($answer -ne "N") {
+            Write-Status "No answer was given, so Bastion turns the old task off (the safe choice)." "Warn"
+        }
+        # N, no answer, or a move that could not be checked: turn the task off, whatever it points at.
+        try {
+            $current = Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction Stop
+            Disable-ScheduledTask -InputObject $current -ErrorAction Stop | Out-Null
+            Write-Status "The old daily Defender health task is turned off. To use it again: Recovery (main menu 9) > 6 > Defender > 5, option 4." "Applied"
+        } catch {
+            Write-Status ("Bastion could not turn the old Defender health task off ({0}). Please do it yourself: press Start, type Task Scheduler, open it, find {1} in the Task Scheduler Library, right-click it and choose Disable." -f $_.Exception.Message, $name) "Failed"
+        }
     } catch {
         Write-Log ("Could not check the Defender health task: {0}" -f $_.Exception.Message) -NoConsole
     }
@@ -739,8 +902,8 @@ function Initialize-BastionDataStore {
     [void](Restore-BastionInterruptedRecords)
     # Older layouts: copy Bastion's own files in once, file by file, each after a trust check.
     [void](Import-BastionLegacyTempState)
-    # An older version's daily Defender task may still run a script from the old folder.
-    Test-BastionDefenderHealthTaskLocation
+    # An older version's daily Defender task may still run a script from the old folder (review 4).
+    Resolve-BastionOldDefenderHealthTask
 
     $script:HadPriorConfig = Test-Path -LiteralPath $script:configFile
     $script:HadPriorApply  = Test-Path -LiteralPath $script:undoFile
@@ -1773,7 +1936,7 @@ function Save-UndoData($Data) {
             earlier overwrote services, firewall groups, the RDP prior (with the
             hardened state) and the DNS snapshot on every Apply.
       COMPAT: Reads files from 16.0 and 16.0.1 (no FirewallRulePriors; those groups stay
-            whole-group records) and legacy plaintext RdpHostPrior (re-saved as DPAPI).
+            whole-group records). A legacy plaintext RdpHostPrior is dropped (review 4).
       SIDE EFFECTS: Overwrites undo file. Never invents file without caller Apply.
       RETURN (16.0.2 review 3): $true only when the record was written; $false otherwise (with a
             plain message). Apply changes nothing in a part whose record was not saved.
@@ -1848,12 +2011,12 @@ function Save-UndoData($Data) {
         }
 
         # RDP host: the prior from before the FIRST RdpHostLock wins (a later Apply sees the
-        # hardened state). Legacy plaintext priors are re-saved DPAPI-only.
+        # hardened state). Legacy plaintext priors are not used (review 4).
         $wroteNewRdp = $false
         if ($Data.ContainsKey("RdpHostPrior") -and $Data["RdpHostPrior"]) {
             $prior = $Data["RdpHostPrior"]
             $keepEarlierBlob = $false
-            if ($existing -and ($existing.RdpHostPriorProtected -or $existing.RdpHostPrior)) {
+            if ($existing -and $existing.RdpHostPriorProtected) {
                 $earlierPrior = Get-BastionRdpHostPriorFromUndo -UndoData $existing
                 if ($earlierPrior) {
                     $prior = $earlierPrior
@@ -1894,14 +2057,9 @@ function Save-UndoData($Data) {
                 $Data["RdpHostPriorProtected"] = [string]$existing.RdpHostPriorProtected
                 $Data["RdpHostLocked"] = $true
                 Write-Log "Preserved existing RDP host prior blob across Apply" -NoConsole
-            } elseif (-not $hasNewRdpBlob -and $existing.RdpHostPrior) {
-                # Legacy plaintext prior from an intermediate build: keep it, DPAPI-only.
-                $legacyBlob = Protect-BastionBlob -PlainText ($existing.RdpHostPrior | ConvertTo-Json -Depth 6 -Compress)
-                if ($legacyBlob) {
-                    $Data["RdpHostPriorProtected"] = $legacyBlob
-                    $Data["RdpHostLocked"] = $true
-                }
             }
+            # A plaintext RdpHostPrior from an intermediate build is untrusted and never carried
+            # into the DPAPI record (16.0.2 review 4).
         }
 
         if (-not $Data.ContainsKey("HasDnsSnapshot")) {
@@ -1975,10 +2133,11 @@ function Get-BastionDnsSnapshotPreviewText {
 function Get-BastionRdpHostPriorFromUndo {
     <#
     .SYNOPSIS
-      Decrypt RDP host prior from undo, with legacy plaintext fallback.
+      Decrypt the RDP host prior from undo (DPAPI only).
     .DESCRIPTION
-      WHAT: Prefers RdpHostPriorProtected; else returns legacy RdpHostPrior object.
-      WHY: Intermediate builds may have stored prior in plaintext.
+      WHAT: Reads RdpHostPriorProtected only.
+      WHY (16.0.2 review 4): a plaintext RdpHostPrior (intermediate builds) is not trusted and is
+            never used or re-saved. Undo never turns Remote Desktop on anyway.
       RETURN: Prior object/JSON object, or $null with Warn on decrypt failure.
     #>
     param($UndoData)
@@ -1990,8 +2149,6 @@ function Get-BastionRdpHostPriorFromUndo {
             Write-BastionUndoReadWarning -Blob ([string]$UndoData.RdpHostPriorProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access." -Part Rdp)
             return $null
         }
-        # Legacy / intermediate builds may have stored prior in plaintext.
-        if ($UndoData.RdpHostPrior) { return (Test-BastionRdpPriorValues -Prior $UndoData.RdpHostPrior) }
     } catch {}
     return $null
 }
@@ -2075,7 +2232,7 @@ function Backup-BastionUnreadableFile {
       RETURN: Full path of the moved file, or $null if it could not be moved (the original is
             then untouched and the caller must not write a new record over it).
     #>
-    param([Parameter(Mandatory)][string]$Path, [ValidateSet("unreadable", "untrusted")][string]$Tag = "unreadable")
+    param([Parameter(Mandatory)][string]$Path, [ValidateSet("unreadable", "untrusted", "unprotected")][string]$Tag = "unreadable")
     try {
         $dir = Split-Path -Parent $Path
         # Review 3: when the data folder itself fails its check, nothing in it is moved or

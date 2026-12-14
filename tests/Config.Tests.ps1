@@ -247,14 +247,59 @@ Describe "The data folder is created locked, checked, and never adopted when uns
         $p = New-InitDir "init-stuck"
         & $script:RealNewItem -ItemType Directory -Path $p | Out-Null
         Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "a link (test)" } }
-        Mock Move-Item { throw "The process cannot access the file (test)" }
+        # Review 4 (M2): one rename (Directory.Move); when Windows refuses it nothing changes.
+        Mock Move-BastionFolderAside { throw "The process cannot access the file because it is being used by another process (test)" }
         $r = Initialize-BastionDataFolder -Path $p
         $r.Ok | Should -BeFalse
         $r.Message | Should -Match "stopped before changing anything"
-        $r.Message | Should -Match "could not be moved aside"
-        $r.Message | Should -Match "Restart the PC"
+        $r.Message | Should -Match "would not let Bastion move it aside"
+        $r.Message | Should -Match "sign out every other account on this PC \(or restart it\)"
+        $r.Message | Should -Match ("delete the folder " + [regex]::Escape($p))
+        $r.Message | Should -Match "Nothing was changed"
         $script:BastionDataFolderVerified | Should -BeNullOrEmpty
         Should -Invoke New-BastionProtectedDirectory -Times 0 -Exactly -ParameterFilter { $Path -eq $p }
+        Test-Path -LiteralPath $p | Should -BeTrue -Because "the folder was left where it was"
+    }
+
+    It "review 4 (M2): the move aside is Directory.Move (one rename), not Move-Item" {
+        (Get-Command Move-BastionFolderAside).ScriptBlock.ToString() | Should -Match ([regex]::Escape("[System.IO.Directory]::Move("))
+        (Get-Command Initialize-BastionDataFolder).ScriptBlock.ToString() | Should -Not -Match "Move-Item"
+    }
+
+    It "review 4 (L4): a folder another account creates between the check and the create is moved aside on the same run" {
+        $p = New-InitDir "init-race"
+        # Bastion looks: no folder. Then, before Bastion's create, another account makes it.
+        Mock New-BastionProtectedDirectory {
+            if (-not (Test-Path -LiteralPath $Path)) {
+                & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $Path | Out-Null
+                if (-not $script:RaceDone) { $script:RaceDone = $true; 'planted' | Out-File -LiteralPath (Join-Path $Path "Bastion-LastApply.json") -Encoding utf8; return $false }
+                return $true
+            }
+            return $false
+        }
+        $script:RaceDone = $false
+        $script:InitChecks = 0
+        Mock Test-BastionDataFolderTrusted {
+            $script:InitChecks++
+            if ($script:InitChecks -le 2) { return [PSCustomObject]@{ Ok = $false; Reason = "it is owned by a standard account (test)" } }
+            [PSCustomObject]@{ Ok = $true; Reason = $null }
+        }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeTrue -Because $r.Message
+        $aside = @(Get-ChildItem -LiteralPath (Split-Path -Parent $p) -Directory -Filter "Bastion.untrusted-*")
+        $aside.Count | Should -Be 1
+        Test-Path -LiteralPath (Join-Path $aside[0].FullName "Bastion-LastApply.json") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $p "Bastion-LastApply.json") | Should -BeFalse
+        $r.Message | Should -Match "cannot trust"
+    }
+
+    It "review 4 (L4): when the folder is still not safe after the second try, Bastion stops (fail closed)" {
+        $p = New-InitDir "init-race-stuck"
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "Users has permissions on it (test)" } }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match "stopped before changing anything"
+        $script:BastionDataFolderVerified | Should -BeNullOrEmpty
     }
 
     It "stops (fail closed) when the folder it just made still fails the check" {

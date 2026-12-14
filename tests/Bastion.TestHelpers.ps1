@@ -131,6 +131,10 @@ $script:BastionReviewedStaticCalls = @{
     "[System.Security.Cryptography.ProtectedData]::Protect"   = "DPAPI CurrentUser, in memory"
     "[System.Security.Cryptography.ProtectedData]::Unprotect" = "DPAPI CurrentUser, in memory"
     "[System.Uri]::TryCreate"                                 = "pure"
+    "[string]::Equals"                                        = "pure (ordinal comparisons, review 4)"
+    "[int64]::TryParse"                                       = "pure"
+    "[System.IO.File]::Open"                                  = "Enter-BastionSingleInstance only: opens (or creates) Bastion.instance.lock in the checked data folder with no sharing, as the single-instance lock (TestDrive in tests)"
+    "[System.IO.Directory]::Move"                             = "Move-BastionFolderAside only: renames an untrusted data folder aside (TestDrive in tests, or mocked)"
 }
 
 # -----------------------------------------------------------------------------

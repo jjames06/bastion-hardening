@@ -434,14 +434,6 @@ if ($BastionSmokeLoadOnly) {
 try {
     Test-BastionCommandsPresent | Out-Null
 
-    # One Bastion window at a time (16.0.2 review 3): two windows must never Apply or Undo at once.
-    $single = Enter-BastionSingleInstance
-    if (-not $single.Ok) {
-        Write-Host ""
-        Write-Host ("  {0}" -f $single.Message) -ForegroundColor Yellow
-        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
-    }
-
     # The data folder is %ProgramData%\Bastion, created with locked permissions and checked before
     # use. If it cannot be made safe, Bastion stops here, before it changes anything (fail closed).
     $resolvedLog = Resolve-BastionLogDirectory
@@ -451,6 +443,16 @@ try {
         Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
     }
     Bind-BastionDataPaths -LogDirectory $resolvedLog
+
+    # One Bastion window at a time: two windows must never Apply or Undo at once. The primary lock
+    # is a file in the checked admin-only data folder (16.0.2 review 4), so it comes after the folder.
+    $single = Enter-BastionSingleInstance -LockDirectory $resolvedLog
+    if (-not $single.Ok) {
+        Write-Host ""
+        Write-Host ("  {0}" -f $single.Message) -ForegroundColor Yellow
+        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
+    }
+    if ($single.Notice) { Write-Host ("  {0}" -f $single.Notice) -ForegroundColor Yellow }
 
     if (-not (Ensure-BastionPaths)) {
         Write-Host ("Cannot initialize {0}. Exiting." -f $script:Config.LogDirectory) -ForegroundColor Red
