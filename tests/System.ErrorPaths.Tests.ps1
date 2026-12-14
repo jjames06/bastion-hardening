@@ -66,7 +66,7 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
     It "Undo with DNS and Remote Desktop priors from another Windows user restores the services and leaves DNS and RDP alone" {
         $record = [ordered]@{
             Timestamp = "2026-12-14 09:00"; ScriptVersion = $script:Config.ScriptVersion; SectionsRun = @("HighRiskServices", "DNS", "RdpHostLock")
-            DisabledServices = @([ordered]@{ Name = "RemoteRegistry"; Original = "Manual" })
+            DisabledServices = @([ordered]@{ Name = "SSDPSRV"; Original = "Manual" })
             FirewallGroups = @(); FirewallRulePriors = @(); ProgramsInstalledList = @()
             HasDnsSnapshot = $true; DnsSnapshotProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4))
             RdpHostLocked = $true; RdpHostPriorProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4))
@@ -77,7 +77,7 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
         Mock Set-Service { }
         Mock Start-Service { }
         Invoke-UndoHardening
-        Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "RemoteRegistry" -and $StartupType -eq "Manual" }
+        Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "SSDPSRV" -and $StartupType -eq "Manual" }
         Should -Invoke Set-Service -Times 0 -Exactly -ParameterFilter { $Name -eq "TermService" }
         $text = Get-ShownText
         $text | Should -Match "DNS was not changed"

@@ -38,9 +38,11 @@ Print Spooler.
   earlier runs, or put back Bastion's value instead of your original one. Use System Restore
   if you need the originals.
 - **You use a printer:** Undo no longer turns Print Spooler on by itself. It puts Print
-  Spooler back the way Bastion recorded it before Apply. If the undo record does not say,
-  Undo leaves it as it is and tells you how to turn printing back on (Recovery, main menu 9 >
-  2 Services > Print Spooler).
+  Spooler back the way Bastion recorded it before Apply. If the record lists Print Spooler
+  but not how it was set, Undo sets it to Manual (Windows ships it Automatic) and tells you
+  printing may not start by itself after a restart, and how to set it back to Automatic in
+  Services. If the record does not list Print Spooler at all, Undo leaves it as it is and
+  tells you how to turn printing back on (Recovery, main menu 9 > 2 Services > Print Spooler).
 - **You used Apply with 16.0 or 16.0.1 before:** those versions did not mark their undo
   record as used after Undo, so the first time 16.0.2 finds one (or a CVE undo record) it
   asks you what to do with it, once per Apply, before the YES prompt:
@@ -106,16 +108,24 @@ Print Spooler.
     Remote Desktop, and give access only to accounts you trust.
   - **Remote access rules stay off.** Undo never turns on the firewall rules for Remote
     Desktop, Windows Remote Management, Remote Assistance or File and Printer Sharing, and
-    says how to turn each on yourself.
+    says how to turn each on yourself. Recovery's Remote access screens (main menu 9 > 3 > 1)
+    no longer turn them on either: for Remote Desktop and Remote Assistance they explain the
+    risk and open Windows' own setting (Settings > System > Remote Desktop, or System
+    Properties > Remote), so Windows turns on only what it needs. Windows Remote Management
+    has no Settings page, so Bastion shows the administrator's step (`winrm quickconfig`) and
+    does not turn it on. Locking all three is still one choice.
   - **Risky CVE settings stay secure.** The CVE revert (Recovery hub 7) never puts back
     AlwaysInstallElevated, WDigest password caching, Remote Desktop without Network Level
     Authentication, or the two Point and Print settings that let anyone install printer
     drivers. It leaves the secure setting (removing the value only where Microsoft documents
     that "not set" is secure) and says what it kept and why. CVE undo records written by 16.0 (in
     plain text) are never merged into a new protected record; they are set aside.
-  - **Services** with no recorded start type go back to Manual, never Automatic. Remote
-    Registry stays Disabled unless the record says otherwise, and is never set to Automatic;
-    Remote Desktop Services is never set to Automatic either.
+  - **Services** with no recorded start type go back to Manual, never Automatic. Windows
+    ships file sharing (Server) and Print Spooler Automatic, so after such an Undo they may
+    not start by themselves after a restart; Undo says so and how to set them back to
+    Automatic in Services. Remote Registry always ends Disabled, as Windows ships it, even
+    when the record says it was Manual or Automatic, and Undo says how to turn it on if you
+    need it. Remote Desktop Services is never set to Automatic.
 - **The old Defender health task** (see "Who should check what") is never left running as
   SYSTEM from a folder another account may be able to change.
 - **Older files are copied one by one.** Your files from the older folder are not trusted
@@ -129,7 +139,12 @@ Print Spooler.
   another account holds the name older versions used for this lock, Bastion says so and
   carries on (tested with a real standard account; an earlier 16.0.2 build still stopped
   there). If the lock is really
-  held, sign out the other accounts on the PC (or restart it) and start Bastion again.
+  held, sign out the other accounts on the PC (or restart it) and start Bastion again. A
+  standard account cannot take the lock first, but before Bastion's first start it can still
+  make a `C:\ProgramData\Bastion` folder of its own and keep a file in it open. Bastion then
+  does not trust or use that folder, stops before changing anything, and says what to do:
+  sign out the other accounts (or restart the PC), delete that folder, and start Bastion
+  again.
 - **An unsafe data folder is moved aside in one step.** Bastion renames it with a single
   Windows rename, so nothing in it is copied or changed. If Windows will not allow the
   rename (for example a file in it is open), Bastion changes nothing and tells you: sign out
@@ -190,7 +205,7 @@ Print Spooler.
   almost all for private networks) and says how many it left off. Windows turns none of the
   File and Printer Sharing rules on by default, so Bastion leaves them off and tells you where
   Windows turns sharing on for private networks. If Bastion cannot read Windows' own list of
-  default rules, it turns nothing on and says so. The remote access screen is unchanged.
+  default rules, it turns nothing on and says so.
 - **Firewall profiles after Undo.** Apply turns Windows Firewall on for every network type
   and blocks incoming connections by default, but Undo never put those settings back. Apply
   now records them and Undo restores them, never turning the firewall off or allowing

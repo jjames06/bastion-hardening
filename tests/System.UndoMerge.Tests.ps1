@@ -212,7 +212,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:Shown.Clear()
             Invoke-UndoHardening
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
-            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled" -Because "Remote Registry never ends weaker than Disabled, its Windows default (review 6)"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             $script:FakeServices.Fax.StartType | Should -Be "Disabled"
             (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "Undo never turns remote-access rules on (review 4)"
@@ -319,7 +319,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $left = Read-BastionUndoData
             @($left.DisabledServices | ForEach-Object { $_.Name }) | Should -Be @("LanmanServer")
             @($left.FirewallGroups | Where-Object { $_ }).Count | Should -Be 0
-            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual" -Because "the rest of Undo still ran"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic" -Because "the rest of Undo still ran"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled" -Because "Remote Registry never ends weaker than Disabled (review 6)"
         }
 
         It "with no record at all: says there is nothing to undo, asks nothing and changes nothing" {
@@ -599,7 +600,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Invoke-UndoHardening
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
-            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled" -Because "Remote Registry never ends weaker than Disabled, its Windows default (review 6)"
             (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "remote-access rules stay off (review 4)"
             (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
             Assert-BastionNoSystemChange -Except $script:Expected
@@ -710,7 +711,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Invoke-UndoHardening
             Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0.1 record is asked about before YES (review 2, BL1); N keeps using it"
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
-            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled" -Because "Remote Registry never ends weaker than Disabled, its Windows default (review 6)"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "a 16.0 group of remote-access rules is never turned on (review 4, H1c)"
             (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "False"

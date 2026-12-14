@@ -151,7 +151,7 @@ function Enter-BastionSingleInstance {
             # only, so its owner cannot be read; keeping it let a standard account stop Bastion.
             # Bastion's own mutex (owner Administrators, Administrators full control) is always
             # readable, and a second administrator window is refused by the lock file above.
-            if (-not $owner -or @("S-1-5-32-544", "S-1-5-18") -notcontains $owner) {
+            if (-not (Test-BastionMutexOwnerTrusted -OwnerSid $owner)) {
                 $m.Dispose(); $m = $null
                 $notice = $squatText
                 $who = if ($owner) { $owner } else { "an account Bastion cannot read" }
@@ -1779,6 +1779,19 @@ function Load-BastionConfig {
     } catch {
         Write-Log ("Config load failed: {0}" -f $_.Exception.Message) -Level Warning
     }
+}
+
+function Test-BastionMutexOwnerTrusted {
+    <#
+    .SYNOPSIS
+      True only when the single-instance mutex is owned by Administrators or SYSTEM. Pure.
+    .DESCRIPTION
+      Review 5: an owner Bastion cannot read (empty or $null) counts as another account's, so a
+      standard account holding the name cannot stop Bastion from starting.
+    #>
+    param([string]$OwnerSid)
+    if ([string]::IsNullOrWhiteSpace($OwnerSid)) { return $false }
+    return (@("S-1-5-32-544", "S-1-5-18") -contains $OwnerSid)
 }
 
 function Get-BastionUndoRuleKey {

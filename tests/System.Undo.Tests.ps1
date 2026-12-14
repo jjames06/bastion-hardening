@@ -136,7 +136,7 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
 
         # Services: recorded originals (Spooler included: it was Automatic before Apply).
         Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "LanmanServer" -and $StartupType -eq "Automatic" }
-        Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "RemoteRegistry" -and $StartupType -eq "Manual" }
+        Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "RemoteRegistry" -and $StartupType -eq "Disabled" } -Because "Remote Registry never ends weaker than its Windows default, Disabled (review 6)"
         Should -Invoke Set-Service -Times 1 -ParameterFilter { $Name -eq "Spooler" -and $StartupType -eq "Automatic" }
         Should -Invoke Set-Service -Times 0 -ParameterFilter { $Name -eq "Fax" }
         # Firewall: inbound rules of each recorded group re-enabled, except remote access (review 4).

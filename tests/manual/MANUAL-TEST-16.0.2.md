@@ -568,19 +568,21 @@ question appears and that both answers do what they say. Do Parts A to F first.
     ```
 
     Expected: before YES, the list Undo shows includes RemoteRegistry (Manual). After Undo,
-    `services.csv` shows one difference: RemoteRegistry is **Manual** again, not Disabled.
-    Because you answered N, Bastion used the 16.0 record, which says RemoteRegistry was Manual
-    before the 16.0 Apply, so your own change from step 33 was undone. That is exactly what the
-    N line warned about ("a later Undo may also reverse changes you made yourself"). `dns.csv`,
-    `rdp.csv` and `profiles.csv` end in `same`. `firewall.csv` may also list Network Discovery
-    rules that are on in `before4` but off now: 16.0's own Undo (step 33) turned on every rule in
-    the group, while 16.0.2 turns on only the rules Windows itself turns on by default, because
-    a 16.0 record does not say which were on (step 34a checks this). Any other difference is a
-    finding. Before YES, a line should look like "Firewall group 'Network Discovery': this undo
-    record is from an older Bastion and does not say which of its rules were on, so Bastion
-    turned on only the 12 rule(s) Windows itself turns on by default and left the other 15 off."
-    (the numbers can differ on another Windows build).
-
+    `services.csv` ends in `same`: RemoteRegistry is still **Disabled**. The 16.0 record says
+    RemoteRegistry was Manual before the 16.0 Apply, but Windows ships Remote Registry
+    Disabled, and Undo never sets it weaker than that. After the line "Undo finished", a cyan
+    line should look like "Note: Service RemoteRegistry: Remote Registry lets other computers
+    read and change this PC's settings. Windows ships it Disabled, so Undo kept it Disabled. If
+    you need it, open Services ...". If RemoteRegistry is Manual now, record a FAIL.
+    `dns.csv`, `rdp.csv` and `profiles.csv` end in `same`. `firewall.csv` may also list Network
+    Discovery rules that are on in `before4` but off now: 16.0's own Undo (step 33) turned on
+    every rule in the group, while 16.0.2 turns on only the rules Windows itself turns on by
+    default, because a 16.0 record does not say which were on (step 34a checks this). Any other
+    difference is a finding. After the line "Undo finished" (not before YES), another cyan line
+    should look like "Note: Firewall group 'Network Discovery': this undo record is from an
+    older Bastion and does not say which of its rules were on, so Bastion turned on only the
+    12 rule(s) Windows itself turns on by default and left the other 15 off." (the numbers can
+    differ on another Windows build).
 34a. **The group equals Windows' own default.** In PowerShell run:
 
     ```powershell
@@ -598,6 +600,17 @@ question appears and that both answers do what they say. Do Parts A to F first.
     default and where to turn sharing on (Advanced sharing settings > Private networks). Run
     the step 34a command again, adding "File and Printer Sharing" to the list of groups.
     Expected: no output. Any line printed is a FAIL; paste it.
+34c. **Remote access screens open Windows' own setting and turn nothing on.** In PowerShell run
+    `$rb = Get-NetFirewallRule -DisplayGroup "Remote Desktop","Remote Assistance","Windows Remote Management" -Direction Inbound | Where-Object Enabled -eq True | Measure-Object | ForEach-Object Count; $rb`
+    and write the number down. In Bastion press `9`, `3`, `1` (Remote access), then `1`
+    (Remote Desktop), `1`. Expected: Bastion explains that other computers could sign in, and
+    Windows Settings opens at **System > Remote Desktop**. Do **not** change it; close Settings,
+    press a key, then `0`. Press `2` (Remote Assistance), `1`. Expected: **System Properties**
+    opens at the **Remote** tab and Bastion names the box "Allow Remote Assistance connections to
+    this computer". Click **Cancel**, press a key, then `0`. Press `3` (WinRM), `1`. Expected:
+    nothing opens; Bastion says it does not turn it on and shows `winrm quickconfig` as the
+    administrator's step. Press a key, `0`, `0`, `0` back to the main menu. Run the PowerShell
+    line above again. Expected: the same number as before. A higher number is a FAIL.
 35. **Put things back.** Run `Set-Service -Name RemoteRegistry -StartupType Manual` (or the start
     type `before\services.csv` shows). Expected: no output.
 

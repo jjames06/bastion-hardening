@@ -115,7 +115,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
             [void]$script:CleanRules[$g].Add([PSCustomObject]@{ Name = $Matches[1]; DisplayName = $Matches[2]; Profile = $Matches[3]; Direction = "Inbound"; DefaultEnabled = $Matches[4] })
         }
         # What Windows keeps for each shipped rule, in its own text format.
-        function New-TestShippedText {
+        function ConvertTo-TestShippedText {
             param([object[]]$Rules)
             $t = @{}
             foreach ($r in $Rules) {
@@ -172,7 +172,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
     ) {
         $rules = @($script:CleanRules[$G])
         $script:TestShippedRules = $rules
-        Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
+        Mock Get-BastionFirewallDefaultRuleText { ConvertTo-TestShippedText -Rules $script:TestShippedRules }
         $shipped = Get-BastionFirewallShippedOnInboundRuleSet
         $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped $shipped
         @($plan.Enable).Count | Should -Be $N
@@ -185,7 +185,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
     It "Network Discovery for Domain and Public networks (off in Windows) is never turned on" {
         $rules = @($script:CleanRules["Network Discovery"])
         $script:TestShippedRules = $rules
-        Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
+        Mock Get-BastionFirewallDefaultRuleText { ConvertTo-TestShippedText -Rules $script:TestShippedRules }
         $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped (Get-BastionFirewallShippedOnInboundRuleSet)
         @($plan.Enable | Where-Object { $_.Name -in @("NETDIS-LLMNR-In-UDP", "NETDIS-NB_Name-In-UDP", "NETDIS-SSDPSrv-In-UDP", "NETDIS-UPnPHost-In-TCP") }).Count | Should -Be 0
     }
@@ -233,10 +233,10 @@ Describe "Recovery LAN groups turn on only Windows' default rules (review 5, nev
             "MDNS-In-UDP-Private-Active"   = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|"
             "FPS-SMB-In-TCP"               = "v2.33|Action=Allow|Active=FALSE|Dir=In|Profile=Private|Profile=Public|"
         }
-        function Reset-LanRules { foreach ($g in $script:LanRules.Keys) { foreach ($r in $script:LanRules[$g]) { $r.Enabled = "False" } } }
+        function Initialize-LanRule { foreach ($g in $script:LanRules.Keys) { foreach ($r in $script:LanRules[$g]) { $r.Enabled = "False" } } }
     }
     BeforeEach {
-        Reset-LanRules
+        Initialize-LanRule
         $script:Shown.Clear()
         Mock Get-NetFirewallRule { $g = [string]@($DisplayGroup)[0]; if ($script:LanRules.ContainsKey($g)) { $script:LanRules[$g] } else { @() } }
         Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } } }
@@ -288,14 +288,33 @@ Describe "Services: never weaker than the Windows default when the record does n
     It "a recorded start type is the customer's own and is put back" {
         (Get-BastionServiceUndoStartType -Name "LanmanServer" -Recorded "Automatic").StartType | Should -BeExactly "Automatic"
         (Get-BastionServiceUndoStartType -Name "CDPSvc" -Recorded "AutomaticDelayedStart").StartType | Should -BeExactly "Automatic"
-        (Get-BastionServiceUndoStartType -Name "RemoteRegistry" -Recorded "Manual").StartType | Should -BeExactly "Manual"
         (Get-BastionServiceUndoStartType -Name "Fax" -Recorded "Disabled").StartType | Should -BeExactly "Disabled"
     }
 
-    It "Remote Registry is never set to Automatic, even when recorded" {
-        $r = Get-BastionServiceUndoStartType -Name "RemoteRegistry" -Recorded "Automatic"
+    It "Remote Registry is never set weaker than Disabled, its Windows default, even when recorded <_> (review 6, item 6)" -ForEach @("Automatic", "AutomaticDelayedStart", "Manual") {
+        $r = Get-BastionServiceUndoStartType -Name "RemoteRegistry" -Recorded $_
+        $r.StartType | Should -BeExactly "Disabled"
+        $r.Reason | Should -Match "Remote Registry lets other computers"
+        $r.Reason | Should -Match "Disabled"
+        $r.Reason | Should -Match "Services"
+    }
+
+    It "Remote Registry recorded Disabled stays Disabled, with no note" {
+        $r = Get-BastionServiceUndoStartType -Name "RemoteRegistry" -Recorded "Disabled"
+        $r.StartType | Should -BeExactly "Disabled"
+        $r.Reason | Should -BeNullOrEmpty
+    }
+
+    It "<Name> with no record is set to Manual and the note says <What> may not start by itself after a restart, and how to turn it back on (review 6, item 5)" -ForEach @(
+        @{ Name = "LanmanServer"; What = "file sharing" }
+        @{ Name = "Spooler"; What = "printing" }
+    ) {
+        $r = Get-BastionServiceUndoStartType -Name $Name -Recorded ""
         $r.StartType | Should -BeExactly "Manual"
-        $r.Reason | Should -Match "never sets it to start automatically"
+        $r.Reason | Should -Match $What
+        $r.Reason | Should -Match "may not start by itself after a restart"
+        $r.Reason | Should -Match "Automatic"
+        $r.Reason | Should -Match "Services"
     }
 
     It "with no recorded start type: Remote Registry stays Disabled, others Manual (never Automatic)" {
@@ -582,5 +601,181 @@ Describe "The old Defender health task is found when it runs from outside the da
     It "start-up no longer only warns: it calls the Y/N decision" {
         (Get-Command Initialize-BastionDataStore).ScriptBlock.ToString() | Should -Match "Resolve-BastionOldDefenderHealthTask"
         (Get-Command Resolve-BastionOldDefenderHealthTask).ScriptBlock.ToString() | Should -Match "Read-BastionExactYesNo"
+    }
+}
+
+Describe "Remote access screens open Windows' own setting and never turn firewall rules on (review 6, owner decision)" {
+    BeforeAll {
+        $script:RemoteRules = @{
+            "Remote Desktop" = @([PSCustomObject]@{ Name = "RemoteDesktop-UserMode-In-TCP"; DisplayName = "Remote Desktop - User Mode (TCP-In)"; Direction = "Inbound"; Enabled = "False"; Action = "Allow"; Profile = "Any" })
+            "Remote Assistance" = @([PSCustomObject]@{ Name = "RemoteAssistance-In-TCP-EdgeScope-Active"; DisplayName = "Remote Assistance (TCP-In)"; Direction = "Inbound"; Enabled = "False"; Action = "Allow"; Profile = "Domain, Private" })
+            "Windows Remote Management" = @([PSCustomObject]@{ Name = "WINRM-HTTP-In-TCP"; DisplayName = "Windows Remote Management (HTTP-In)"; Direction = "Inbound"; Enabled = "False"; Action = "Allow"; Profile = "Domain, Private" })
+        }
+    }
+    BeforeEach {
+        foreach ($g in $script:RemoteRules.Keys) { foreach ($r in $script:RemoteRules[$g]) { $r.Enabled = "False" } }
+        $script:Shown.Clear()
+        $script:Started = [System.Collections.Generic.List[string]]::new()
+        $script:Answers = [System.Collections.Generic.Queue[string]]::new()
+        Mock Get-NetFirewallRule { $g = [string]@($DisplayGroup)[0]; if ($script:RemoteRules.ContainsKey($g)) { $script:RemoteRules[$g] } else { @() } }
+        Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } } }
+        Mock Start-Process { [void]$script:Started.Add([string]$FilePath) }
+        Mock Set-ItemProperty { }
+        Mock Enable-BastionRemoteDesktopSystem { $true }
+        Mock Get-BastionRemoteDesktopSystemStatus { [PSCustomObject]@{ SystemLabel = "DENIED"; fDenyTSConnections = 1; SystemAllowed = $false; ServiceStatus = "Stopped"; ServiceStartType = "Manual" } }
+        Mock Write-BastionRemoteAccessStatusBlock { }
+        Mock Read-MenuChoice { if ($script:Answers.Count -gt 0) { $script:Answers.Dequeue() } else { "0" } }
+        Mock Read-YesNo { "Y" }
+        Mock Read-ConfirmYes { $true }
+        Mock Wait-ForKey { }
+        Mock Clear-BastionScreen { }
+        Mock Write-Log { }
+        function Get-TurnedOnCount { @($script:RemoteRules.Values | ForEach-Object { $_ } | Where-Object Enabled -eq "True").Count }
+    }
+
+    It "the firewall helper refuses '<_>': nothing is turned on and it says why in plain words" -ForEach @("Remote Desktop", "Remote Assistance", "Windows Remote Management") {
+        Enable-BastionFirewallGroupInbound -DisplayGroup $_ | Should -BeFalse
+        Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
+        ($script:Shown -join "`n") | Should -Match "Bastion does not turn"
+    }
+
+    It "Remote Desktop screen, option 1: opens Windows' Remote Desktop settings, turns no rule on and does not allow Remote Desktop" {
+        foreach ($a in @("1", "0")) { $script:Answers.Enqueue($a) }
+        Show-RemoteDesktopRecoveryMenu
+        @($script:Started) | Should -Be @("ms-settings:remotedesktop")
+        Get-TurnedOnCount | Should -Be 0
+        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
+        Should -Invoke Set-ItemProperty -Times 0 -Exactly
+        ($script:Shown -join "`n") | Should -Match "Windows turns on only what Remote Desktop needs"
+    }
+
+    It "Remote Desktop screen: no choice (<_>, answering yes to everything) turns a rule on or allows Remote Desktop" -ForEach @("1", "2", "3", "4", "5") {
+        foreach ($a in @($_, "0")) { $script:Answers.Enqueue($a) }
+        Show-RemoteDesktopRecoveryMenu
+        Get-TurnedOnCount | Should -Be 0
+        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
+        Should -Invoke Set-ItemProperty -Times 0 -Exactly -ParameterFilter { $Name -eq "fDenyTSConnections" -and [int]$Value -eq 0 }
+    }
+
+    It "Remote access, Remote Assistance, option 1: opens System Properties at the Remote tab and turns no rule on" {
+        foreach ($a in @("2", "1", "0", "0")) { $script:Answers.Enqueue($a) }
+        Show-RemoteAccessRecoveryMenu
+        @($script:Started).Count | Should -Be 1
+        @($script:Started)[0] | Should -Match 'SystemPropertiesRemote\.exe$'
+        Get-TurnedOnCount | Should -Be 0
+        ($script:Shown -join "`n") | Should -Match "Allow Remote Assistance connections to this computer"
+    }
+
+    It "Remote access, WinRM, option 1: opens nothing and turns nothing on; it explains in plain words how an administrator turns it on" {
+        foreach ($a in @("3", "1", "0", "0")) { $script:Answers.Enqueue($a) }
+        Show-RemoteAccessRecoveryMenu
+        @($script:Started).Count | Should -Be 0
+        Get-TurnedOnCount | Should -Be 0
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "winrm quickconfig"
+        $t | Should -Match "Bastion does not turn it on"
+    }
+
+    It "Remote access: no choice (<_>, then 1 and yes to everything) turns a remote access rule on" -ForEach @("1", "2", "3", "4", "5", "6") {
+        foreach ($a in @($_, "1", "0", "0")) { $script:Answers.Enqueue($a) }
+        Show-RemoteAccessRecoveryMenu
+        Get-TurnedOnCount | Should -Be 0
+        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
+        ($script:Shown -join "`n") | Should -Not -Match "Enable all three"
+    }
+}
+
+Describe "Recovery LAN screen errors are plain words; details go only to the log (review 6, item 2)" {
+    BeforeEach {
+        $script:Shown.Clear()
+        $script:Logged = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Log { [void]$script:Logged.Add([string]$Message) }
+        Mock Set-NetFirewallRule { }
+        Mock Get-NetFirewallRule { @([PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-Active"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Private" }) }
+    }
+
+    It "Windows' default list cannot be read: the screen shows no exception text and no registry path; the log has the detail" {
+        Mock Get-BastionFirewallDefaultRuleText { throw "Requested registry access is not allowed. XYZ123" }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeFalse
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "could not read Windows' own list of default firewall rules"
+        $t | Should -Match "Advanced sharing settings"
+        $t | Should -Not -Match "XYZ123"
+        $t | Should -Not -Match "Requested registry access"
+        $t | Should -Not -Match "HKLM|SharedAccess|FirewallPolicy"
+        ($script:Logged -join "`n") | Should -Match "XYZ123"
+    }
+
+    It "the group's rules cannot be read: the screen shows no exception text; the log has the detail" {
+        Mock Get-NetFirewallRule { throw "Raw firewall error ABC987 at HKLM:\SYSTEM\CurrentControlSet" }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeFalse
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "Nothing was changed"
+        $t | Should -Not -Match "ABC987"
+        $t | Should -Not -Match "HKLM"
+        ($script:Logged -join "`n") | Should -Match "ABC987"
+    }
+
+    It "one rule cannot be turned on: the screen names the rule in plain words, without the exception text" {
+        Mock Get-BastionFirewallDefaultRuleText { @{ "NETDIS-NB_Name-In-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|" } }
+        Mock Set-NetFirewallRule { throw "Access denied QWE555" }
+        [void](Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly)
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "Network Discovery \(NB-Name-In\)"
+        $t | Should -Not -Match "QWE555"
+        ($script:Logged -join "`n") | Should -Match "QWE555"
+    }
+}
+
+Describe "Undo matches a recorded firewall rule by its unique Name only (review 6, item 7: pure, caught on both shells)" {
+    BeforeAll {
+        $script:LiveRules = @(
+            [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-Active"; DisplayName = "Network Discovery (NB-Name-In)" }
+            [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP"; DisplayName = "Network Discovery (NB-Name-In)" }
+            [PSCustomObject]@{ Name = "CustomApp-In"; DisplayName = "Customer App" }
+        )
+    }
+
+    It "a recorded rule whose Name Windows no longer has is not matched to a sibling with the same display name" {
+        $live = Get-BastionUndoLiveRuleIndex -Rules $script:LiveRules
+        $m = Find-BastionUndoLiveRule -Record ([PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-NoScope"; DisplayName = "Network Discovery (NB-Name-In)" }) -Live $live
+        $m | Should -BeNullOrEmpty
+    }
+
+    It "a recorded rule is matched by its Name, even when another rule shares its display name" {
+        $live = Get-BastionUndoLiveRuleIndex -Rules $script:LiveRules
+        $m = Find-BastionUndoLiveRule -Record ([PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP"; DisplayName = "Network Discovery (NB-Name-In)" }) -Live $live
+        $m.Name | Should -BeExactly "NETDIS-NB_Name-In-UDP"
+    }
+
+    It "a record with no Name (older format) is matched by its display name" {
+        $live = Get-BastionUndoLiveRuleIndex -Rules $script:LiveRules
+        $m = Find-BastionUndoLiveRule -Record ([PSCustomObject]@{ Name = ""; DisplayName = "Customer App" }) -Live $live
+        $m.Name | Should -BeExactly "CustomApp-In"
+    }
+
+    It "Undo itself decides the match with Find-BastionUndoLiveRule (a revert inside Undo is caught too)" {
+        $body = (Get-Command Invoke-UndoHardening).ScriptBlock.ToString()
+        $body | Should -Match 'Find-BastionUndoLiveRule -Record \$rec -Live \$live'
+        $body | Should -Not -Match 'DisplayName = \[string\]\$rec\.DisplayName'
+    }
+}
+
+Describe "Single-instance mutex: only an administrator or SYSTEM owner is trusted (review 6, item 7: pure, caught on both shells)" {
+    It "owner <Sid> is trusted: <Want>" -ForEach @(
+        @{ Sid = "S-1-5-32-544"; Want = $true }
+        @{ Sid = "S-1-5-18"; Want = $true }
+        @{ Sid = "S-1-5-21-1111111111-2222222222-3333333333-1001"; Want = $false }
+        @{ Sid = "S-1-1-0"; Want = $false }
+        @{ Sid = ""; Want = $false }
+        @{ Sid = $null; Want = $false }
+    ) {
+        Test-BastionMutexOwnerTrusted -OwnerSid $Sid | Should -Be $Want
+    }
+
+    It "the single-instance lock decides with Test-BastionMutexOwnerTrusted (a revert inside it is caught too)" {
+        $body = (Get-Command Enter-BastionSingleInstance).ScriptBlock.ToString()
+        $body | Should -Match 'if \(-not \(Test-BastionMutexOwnerTrusted -OwnerSid \$owner\)\)'
+        $body | Should -Not -Match '-notcontains \$owner'
     }
 }
