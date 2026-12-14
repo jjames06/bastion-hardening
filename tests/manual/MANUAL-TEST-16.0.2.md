@@ -177,6 +177,22 @@ screen is fine) and carry on only if the step says you can.
    here, ..." and "Press any key to exit...". It never shows the main menu. Press a key to
    close it. The first window still works.
 
+10b. **(Optional, needs a second Windows account that is a standard user.) A standard account
+   cannot stop Bastion.** Exit Bastion with `0`. Sign in to the standard account with **Switch
+   user** (do not sign out of the administrator account), open Windows PowerShell (not as
+   administrator) and run:
+
+   ```powershell
+   $c = $false; $m = New-Object System.Threading.Mutex($true, "Global\OperationLockedIn.Bastion.SingleInstance", [ref]$c); "held: $c"; Start-Sleep -Seconds 300
+   ```
+
+   Expected: `held: True`. Within 5 minutes, switch back to the administrator account and start
+   `Bastion-Hardening.bat`. Expected: Bastion shows the main menu (it does not stop), and a line
+   should look like "A program running as another account has taken the name Bastion used, in
+   earlier versions, to keep to one window. That cannot stop Bastion now ...". While that window
+   is open, start `Bastion-Hardening.bat` a second time: it must still say "Another Bastion
+   window is already open". Exit both, then close the standard account's PowerShell window.
+
 11. **Choose only the sections Undo can reverse.** Press `4` and Enter (Hardening sections).
     Then: press `N` and Enter (all off); press `1` (Firewall), `2` (HighRiskServices), `6` (DNS)
     and `18` (RdpHostLock), each followed by Enter; then `C` and Enter to save.
@@ -217,7 +233,9 @@ screen is fine) and carry on only if the step says you can.
     Expected: a line for each of the four sections, ending in a SUMMARY with Applied, Already
     and Failed counts. Failed should be 0; if it is not, write down each line under
     "Failures". One line should look like "Captured DNS snapshot for 1 eligible adapter(s)
-    (stored encrypted)". When asked "Run security audit now (Y/N)?", answer `N`.
+    (stored encrypted)", and, because DNS really changed, "DNS/DoH were applied during this
+    run". No line shows only the word `True` (record a FAIL if one does). When asked "Run
+    security audit now (Y/N)?", answer `N`.
 
     Then, in PowerShell: `Save-TestState after-apply1` and
     `Compare-TestState before after-apply1`. Expected: `services.csv`, `firewall.csv`,
@@ -230,7 +248,8 @@ screen is fine) and carry on only if the step says you can.
     again, answer the prompts the same way and type `YES`.
 
     Expected: most lines now say the setting is already in place; DNS is set to the new
-    provider. Failed is 0. This is the case 16.0.2 fixes: earlier versions forgot your real
+    provider ("DNS/DoH were applied during this run" shows again, because the provider
+    changed). Failed is 0. This is the case 16.0.2 fixes: earlier versions forgot your real
     settings here.
 
 16. **The YES prompt refuses lower-case yes.** Press `9` and Enter (Recovery / fix), then `1`
@@ -552,8 +571,33 @@ question appears and that both answers do what they say. Do Parts A to F first.
     `services.csv` shows one difference: RemoteRegistry is **Manual** again, not Disabled.
     Because you answered N, Bastion used the 16.0 record, which says RemoteRegistry was Manual
     before the 16.0 Apply, so your own change from step 33 was undone. That is exactly what the
-    N line warned about ("a later Undo may also reverse changes you made yourself"). The other
-    four lines end in `same`; any other difference is a finding.
+    N line warned about ("a later Undo may also reverse changes you made yourself"). `dns.csv`,
+    `rdp.csv` and `profiles.csv` end in `same`. `firewall.csv` may also list Network Discovery
+    rules that are on in `before4` but off now: 16.0's own Undo (step 33) turned on every rule in
+    the group, while 16.0.2 turns on only the rules Windows itself turns on by default, because
+    a 16.0 record does not say which were on (step 34a checks this). Any other difference is a
+    finding. Before YES, a line should look like "Firewall group 'Network Discovery': this undo
+    record is from an older Bastion and does not say which of its rules were on, so Bastion
+    turned on only the 12 rule(s) Windows itself turns on by default and left the other 15 off."
+    (the numbers can differ on another Windows build).
+
+34a. **The group equals Windows' own default.** In PowerShell run:
+
+    ```powershell
+    $def = Get-Item "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Defaults\FirewallPolicy\FirewallRules"
+    foreach ($g in "Network Discovery","mDNS") { Get-NetFirewallRule -DisplayGroup $g -Direction Inbound | ForEach-Object { $want = if ([string]$def.GetValue($_.Name) -match '\|Active=TRUE\|') { "True" } else { "False" }; if ([string]$_.Enabled -ne $want) { "{0} ({1}): now {2}, Windows default {3}" -f $_.Name, $g, $_.Enabled, $want } } }
+    ```
+
+    Expected: no output (every Network Discovery and mDNS incoming rule is exactly as Windows
+    ships it). Any line printed is a FAIL; paste it.
+34b. **Recovery's LAN screen turns on only Windows' default rules.** In PowerShell run
+    `Get-NetFirewallRule -DisplayGroup "Network Discovery","mDNS","File and Printer Sharing" -Direction Inbound | Disable-NetFirewallRule`.
+    In Bastion press `9`, `3`, `2`, `4`, type `YES`, press a key, then `0` back to the main menu.
+    Expected: Bastion says "only the ones Windows turns on by default" for Network Discovery
+    (left 15 off) and mDNS, and for File and Printer Sharing that Windows turns none on by
+    default and where to turn sharing on (Advanced sharing settings > Private networks). Run
+    the step 34a command again, adding "File and Printer Sharing" to the list of groups.
+    Expected: no output. Any line printed is a FAIL; paste it.
 35. **Put things back.** Run `Set-Service -Name RemoteRegistry -StartupType Manual` (or the start
     type `before\services.csv` shows). Expected: no output.
 

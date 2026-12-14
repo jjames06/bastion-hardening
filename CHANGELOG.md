@@ -16,9 +16,10 @@ Bastion now keeps its files in `C:\ProgramData\Bastion`, a folder only administr
 open. The first time it starts, it copies your saved choices and undo records there from
 the older folder (usually `C:\Temp\Bastion`), one file at a time, and only files that it
 can confirm no other Windows account could have changed. A file that fails that check is
-left where it was and not used, and Bastion tells you on screen: for saved choices that
-means Bastion starts with its default choices, and for an undo record it means Undo cannot
-reverse that older Apply (System Restore still can). Updating is safe and recommended,
+left where it was and not used, and Bastion tells you on screen, also when none of the files
+in that older folder pass: for saved choices that means Bastion starts with its default
+choices, and for an undo record it means Undo cannot reverse that older Apply (System Restore
+still can; or run Apply again so Bastion starts a new undo record it can trust). Updating is safe and recommended,
 especially if you run Apply more than once or use Undo. Check the list under "Who should
 check what" if you ran Apply or the known CVE fixes more than once with 16.0, or if you use
 Print Spooler.
@@ -50,9 +51,14 @@ Print Spooler.
     System Restore can. Choose Y only if you are sure you already ran Undo. The file is kept
     for support.
   Nothing is renamed until you type YES for Apply; if you cancel, everything stays as it was.
-- **Undo records from 16.0 keep working.** For firewall groups saved by 16.0, Undo still
-  turns on every incoming rule in the group, as 16.0 did, because those records do not say
-  which rules were already off. The exception is remote access and file sharing (Remote
+- **Undo records from 16.0 keep working.** Firewall groups saved by 16.0 or 16.0.1 do not say
+  which of their rules were on before Apply, so Undo turns on only the rules Windows itself
+  turns on by default, never the whole group (for Network Discovery that is 12 of its 27
+  incoming rules, almost all for private networks), and says how many it left off. 16.0
+  turned on every rule in the group, including ones Windows keeps off. If Bastion cannot read
+  Windows' own list of default rules, it turns none of them on, keeps them in the record for
+  a later Undo, and tells you where to turn network discovery on yourself (Settings > Network
+  and internet > Advanced network settings > Advanced sharing settings). The exception is remote access and file sharing (Remote
   Desktop, Windows Remote Management, Remote Assistance, File and Printer Sharing): Undo
   leaves those off and tells you how to turn them on yourself (see Security). Records from
   16.0 also do not hold the firewall profile settings, so Undo turns Windows Firewall on for
@@ -119,8 +125,10 @@ Print Spooler.
 - **One Bastion window at a time.** If Bastion is already open on the PC (even for another
   signed-in user), a second window says so plainly and does not start, so two windows can
   never change settings or records at the same time. The lock is a file in Bastion's
-  admin-only folder, so a standard account cannot block Bastion by holding the lock first; if
-  Bastion sees that another account tried, it says so and carries on. If the lock is really
+  admin-only folder, so a standard account cannot block Bastion by holding the lock first. If
+  another account holds the name older versions used for this lock, Bastion says so and
+  carries on (tested with a real standard account; an earlier 16.0.2 build still stopped
+  there). If the lock is really
   held, sign out the other accounts on the PC (or restart it) and start Bastion again.
 - **An unsafe data folder is moved aside in one step.** Bastion renames it with a single
   Windows rename, so nothing in it is copied or changed. If Windows will not allow the
@@ -171,6 +179,18 @@ Print Spooler.
   so you can try again. For records made by 16.0 and 16.0.1, Bastion asks you (see "Who
   should check what"). Only a capital N or Y is accepted; anything else asks again, and
   nothing changes until you answer.
+- **Apply's screen.** The line "DNS/DoH were applied during this run" appeared even when no
+  network adapter was changed (for example with no network connected). It now appears only
+  when Bastion really changed an adapter's DNS. A stray "True" no longer appears after the
+  DNS and Remote Desktop steps.
+- **Recovery's LAN screen turns on only what Windows turns on.** In Recovery > 3 > 2 (LAN /
+  discovery), turning a group on, or all three, turned on every incoming rule of File and
+  Printer Sharing, Network Discovery and mDNS, including rules Windows keeps off. It now turns
+  on only the rules Windows itself turns on by default (for Network Discovery, 12 of its 27,
+  almost all for private networks) and says how many it left off. Windows turns none of the
+  File and Printer Sharing rules on by default, so Bastion leaves them off and tells you where
+  Windows turns sharing on for private networks. If Bastion cannot read Windows' own list of
+  default rules, it turns nothing on and says so. The remote access screen is unchanged.
 - **Firewall profiles after Undo.** Apply turns Windows Firewall on for every network type
   and blocks incoming connections by default, but Undo never put those settings back. Apply
   now records them and Undo restores them, never turning the firewall off or allowing
