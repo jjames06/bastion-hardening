@@ -597,9 +597,17 @@ function Invoke-UndoHardening {
                 $seenLive = [System.Collections.Generic.List[object]]::new()
                 foreach ($rec in $ruleRecords[$gk]) {
                     $match = $null
-                    foreach ($k in @(
-                            (Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ Name = [string]$rec.Name })),
-                            (Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ DisplayName = [string]$rec.DisplayName })))) {
+                    # Review 5: a rule's unique Name decides when the record has one. Windows gives
+                    # several rules the same display name (one per network type, for example three
+                    # "Network Discovery (NB-Name-In)"), so falling back to the display name when the
+                    # recorded rule is gone turned on a different rule, possibly for Public networks.
+                    # The display name is used only for a record that holds no Name.
+                    $keys = if (-not [string]::IsNullOrWhiteSpace([string]$rec.Name)) {
+                        @(Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ Name = [string]$rec.Name }))
+                    } else {
+                        @(Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ DisplayName = [string]$rec.DisplayName }))
+                    }
+                    foreach ($k in $keys) {
                         if ($k -and $live.ContainsKey($k)) { $match = $live[$k]; break }
                     }
                     $label = if ($rec.DisplayName) { [string]$rec.DisplayName } else { [string]$rec.Name }
