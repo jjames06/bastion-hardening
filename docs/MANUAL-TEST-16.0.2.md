@@ -34,16 +34,16 @@ step says you can.
 
    Expected: no output, and the prompt now ends in `C:\BastionTest>`.
 
-2. **Check the zip is the official one.** Copy `bastion-hardening-v16.0.2.zip` and
-   `SHA256SUMS.txt` into `C:\BastionTest`, then run:
+2. **Check the zip is the one you mean to test.** Copy `bastion-hardening-v16.0.2.zip` into
+   `C:\BastionTest`, then run:
 
    ```powershell
    Get-FileHash .\bastion-hardening-v16.0.2.zip -Algorithm SHA256
-   Get-Content .\SHA256SUMS.txt
    ```
 
-   Expected: the long `Hash` value from the first command is exactly the same as the value next
-   to `bastion-hardening-v16.0.2.zip` in the second. Record both in your notes.
+   Expected: the long `Hash` value is exactly the SHA256 given with the zip you were sent (the
+   release pull request, or `SHA256SUMS.txt` once the release is published). Record it in your
+   notes.
 
 3. **Extract the zip (fresh extract).** In File Explorer, right-click the zip, choose
    **Extract All...**, set the folder to `C:\BastionTest`, and click **Extract**.
