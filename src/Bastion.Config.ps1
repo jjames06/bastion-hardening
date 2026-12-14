@@ -92,7 +92,9 @@ function Enter-BastionSingleInstance {
       SECOND LAYER: the named mutex Global\OperationLockedIn.Bastion.SingleInstance (SYSTEM and
             Administrators only, owner Administrators). Any account can create a Global\ mutex
             name first ("Kernel object namespaces", updated 2025-04-15). When that name belongs to
-            another account, or cannot be opened, Bastion no longer refuses to start: it already
+            another account, cannot be opened, or has an owner Bastion cannot read (review 5:
+            Windows PowerShell opens another account's mutex with wait rights only), Bastion no
+            longer refuses to start: it already
             holds the lock file, which that account cannot touch, so it carries on and says so
             once. When the mutex is held by an administrator's process (for example an older
             16.0.2 draft that had no lock file), Bastion still stops.
@@ -144,10 +146,16 @@ function Enter-BastionSingleInstance {
                 if ($PSVersionTable.PSEdition -eq "Desktop") { $o = $m.GetAccessControl() } else { $o = [System.Threading.ThreadingAclExtensions]::GetAccessControl($m) }
                 $owner = [string]$o.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
             } catch { $owner = $null }
-            if ($owner -and @("S-1-5-32-544", "S-1-5-18") -notcontains $owner) {
+            # Review 5: an owner Bastion cannot read counts as another account's. Windows
+            # PowerShell 5.1 (.NET Framework) opens a mutex another account made with wait rights
+            # only, so its owner cannot be read; keeping it let a standard account stop Bastion.
+            # Bastion's own mutex (owner Administrators, Administrators full control) is always
+            # readable, and a second administrator window is refused by the lock file above.
+            if (-not $owner -or @("S-1-5-32-544", "S-1-5-18") -notcontains $owner) {
                 $m.Dispose(); $m = $null
                 $notice = $squatText
-                Write-Log ("Single-instance mutex is owned by {0}; the lock file is held, so Bastion continues" -f $owner) -Level Warning -NoConsole
+                $who = if ($owner) { $owner } else { "an account Bastion cannot read" }
+                Write-Log ("Single-instance mutex is owned by {0}; the lock file is held, so Bastion continues" -f $who) -Level Warning -NoConsole
             }
         }
         if ($m) {

@@ -425,6 +425,50 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
         } finally { $squat.Dispose() }
     }
 
+    It "review 5: a held mutex whose owner Bastion cannot read (another account's) no longer blocks Bastion; the lock file still decides" {
+        # What a real standard account did in the review 5 sandbox: it created and held the name
+        # first. Windows PowerShell 5.1 (.NET Framework) then opens the existing mutex with wait
+        # rights only, so its owner cannot be read. Here: the name is held on another thread, and
+        # its permissions let this account wait on it but not read it (OWNER RIGHTS limits the
+        # owner too), which gives the same "owner unreadable" result.
+        $name = New-TestMutexName
+        $script:BastionInstanceMutexName = $name
+        $sec = New-Object System.Security.AccessControl.MutexSecurity
+        $sec.SetAccessRuleProtection($true, $false)
+        $waitOnly = [System.Security.AccessControl.MutexRights]([int][System.Security.AccessControl.MutexRights]::Synchronize -bor [int][System.Security.AccessControl.MutexRights]::Modify)
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.MutexAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")), $waitOnly, "Allow")))
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.MutexAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-3-4")), [System.Security.AccessControl.MutexRights]::Synchronize, "Allow")))
+        $sec.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($script:Me)))
+        $held = New-Object System.Threading.ManualResetEvent($false)
+        $release = New-Object System.Threading.ManualResetEvent($false)
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+                param($n, $held, $release, $sec, $open)
+                $m = & ([scriptblock]::Create($open)) $n $sec
+                [void]$m.WaitOne()
+                [void]$held.Set()
+                [void]$release.WaitOne(30000)
+                $m.ReleaseMutex(); $m.Dispose()
+            }).AddArgument($name).AddArgument($held).AddArgument($release).AddArgument($sec).AddArgument([string]$script:OpenLikeBastion)
+        $h = $ps.BeginInvoke()
+        try {
+            $held.WaitOne(15000) | Should -BeTrue
+            $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
+            $r.Ok | Should -BeTrue -Because "a mutex Bastion cannot read is treated as another account's; the admin-only lock file is the real lock"
+            $r.Notice | Should -Match "another account"
+            $r.Notice | Should -Match "cannot stop Bastion"
+            $script:BastionInstanceLockStream | Should -Not -BeNullOrEmpty
+            $script:BastionInstanceMutex | Should -BeNullOrEmpty -Because "a mutex whose owner cannot be read is never used"
+            # A second administrator window is still refused, by the lock file.
+            $script:BastionInstanceMutexName = New-TestMutexName
+            $second = Enter-BastionSingleInstance -LockDirectory $script:LockDir
+            $second.Ok | Should -BeFalse
+            $second.Message | Should -Match "Another Bastion window is already open"
+        } finally {
+            [void]$release.Set(); [void]$ps.EndInvoke($h); $ps.Dispose()
+        }
+    }
+
     It "review 4: a lock file already held (another Bastion window) stops Bastion, with 'sign out other accounts'" {
         $script:BastionInstanceMutexName = New-TestMutexName
         $other = [System.IO.File]::Open($script:LockFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
