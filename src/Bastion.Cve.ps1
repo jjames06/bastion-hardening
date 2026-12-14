@@ -190,10 +190,20 @@ function Save-BastionCveUndo {
             $items = @($Batch)
         }
     }
-    if (Test-Path -LiteralPath $path) {
+    # A CVE undo file that exists but cannot be read is never treated as "no record": keep a
+    # copy first, or leave it untouched and save nothing.
+    $fileState = Get-BastionJsonFileState -Path $path
+    if ($fileState.State -eq "Unreadable") {
+        $copy = Backup-BastionUnreadableFile -Path $path
+        if (-not $copy) {
+            Write-Status ("Bastion's earlier CVE undo record ({0}) could not be read ({1}) and could not be copied, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $fileState.Detail) "Warn"
+            return $false
+        }
+        Write-Status ("Bastion's earlier CVE undo record could not be read ({0}). A copy was kept at {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $fileState.Detail, (Split-Path -Leaf $copy)) "Warn"
+    } elseif ($fileState.State -eq "Ok") {
         $earlier = Get-BastionCveUndo
         if ($earlier -and $earlier.ItemsProtected -and $null -eq $earlier.Items) {
-            Write-Status "Earlier CVE undo cannot be decrypted by this Windows user; left unchanged, this batch's priors were not added. System Restore still works." "Warn"
+            Write-Status "Bastion's earlier CVE undo record can only be read by the Windows account that ran those fixes, so it was left unchanged and CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." "Warn"
             return $false
         }
         if ($earlier) { $items = @(Merge-BastionCveUndoItems -Earlier @($earlier.Items) -Later @($items)) }
@@ -277,7 +287,7 @@ function Get-BastionCveUndo {
                 $decoded = $plain | ConvertFrom-Json
                 $raw | Add-Member -NotePropertyName Items -NotePropertyValue @($decoded) -Force
             } else {
-                Write-Status "Could not decrypt CVE undo (wrong Windows user or damaged file)" "Warn"
+                Write-Status "Bastion could not read the CVE undo record. Only the Windows account that ran the CVE fixes can read it (or the record is damaged)." "Warn"
             }
         }
         return $raw
@@ -1159,7 +1169,16 @@ function Invoke-BastionCveRevertItem {
 }
 
 function Invoke-BastionCveRevertAll {
+    $fileState = Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)
+    if ($fileState.State -eq "Unreadable") {
+        Write-Status ("Bastion's CVE undo record ({0}) could not be read ({1}). Nothing was changed. To reverse the CVE fixes, use System Restore to a point from before them. The file was left in place for support." -f (Get-BastionCveUndoPath), $fileState.Detail) "Warn"
+        return
+    }
     $u = Get-BastionCveUndo
+    if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+        Write-Status "Nothing was changed: this CVE undo record can only be read by the Windows account that ran the CVE fixes. Sign in as that account and run this again, or use System Restore." "Warn"
+        return
+    }
     if (-not $u -or -not $u.Items -or @($u.Items).Count -eq 0) {
         Write-Status "No Bastion CVE undo file (nothing to reverse)." "Already"
         return
@@ -1322,8 +1341,13 @@ function Show-CveRecoveryMenu {
         Write-Header "CVE CHECKS RECOVERY"
         Write-AppliesWhen -Mode Now -Extra "This reverses registry/protocol changes Bastion recorded in Bastion-CveUndo.json. It cannot uninstall a Windows Update or reinstall VLC."
         $u = Get-BastionCveUndo
+        $uState = (Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)).State
         Write-Host "  Live status" -ForegroundColor Cyan
-        if ($u) {
+        if ($uState -eq "Unreadable") {
+            Write-Host "    Undo file: cannot be read (option 2 explains what to do)" -ForegroundColor Yellow
+        } elseif ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+            Write-Host "    Undo file: readable only by the Windows account that ran the fixes" -ForegroundColor Yellow
+        } elseif ($u) {
             Write-Host ("    Undo file: {0} ({1} item(s))" -f $u.Timestamp, @($u.Items).Count) -ForegroundColor White
         } else {
             Write-Host "    Undo file: none (no Bastion CVE remediations recorded)" -ForegroundColor DarkGray

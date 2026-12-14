@@ -606,7 +606,7 @@ function Get-BastionDnsSnapshotFromUndo {
             if ($plain) {
                 return ($plain | ConvertFrom-Json)
             }
-            Write-Status "Could not decrypt DNS snapshot (wrong Windows user or damaged file)" "Warn"
+            Write-Status "Bastion could not read the saved DNS settings. Only the Windows account that ran Apply can read them (or the record is damaged). Sign in as that account and try again, or set DNS in Recovery (main menu 9) > Network." "Warn"
             return $null
         }
     } catch {}
@@ -728,13 +728,20 @@ function Load-BastionConfig {
             foreach ($prop in $data.ProgramInstallRoots.PSObject.Properties) {
                 if ($script:ProgramDefs.Contains($prop.Name) -and $prop.Value) {
                     $check = Test-SafeInstallRoot -Path ([string]$prop.Value) -AllowedVolumes $vols
-                    if ($check.Ok) { $script:ProgramInstallRoots[$prop.Name] = $check.Path }
+                    if ($check.Ok) {
+                        $script:ProgramInstallRoots[$prop.Name] = $check.Path
+                    } else {
+                        Write-Status ("Saved install location for {0} ({1}) is no longer allowed: {2}. {0} will use its default location. To choose another folder, use the Programs menu." -f $prop.Name, [string]$prop.Value, $check.Reason) "Warn"
+                    }
                 }
             }
         }
         if ($data.GlobalInstallRoot) {
             $check = Test-SafeInstallRoot -Path ([string]$data.GlobalInstallRoot) -AllowedVolumes $vols
             $script:GlobalInstallRoot = $(if ($check.Ok) { $check.Path } else { $null })
+            if (-not $check.Ok) {
+                Write-Status ("Saved install location for all apps ({0}) is no longer allowed: {1}. Apps will use their default location. To choose another folder, use the Programs menu." -f [string]$data.GlobalInstallRoot, $check.Reason) "Warn"
+            }
         }
         # Optional StrictHandle / WoW discovery overrides (any path the user trusts).
         $script:WowInstallRoots = [System.Collections.Generic.List[string]]::new()
@@ -947,7 +954,20 @@ function Save-UndoData($Data) {
             return
         }
 
-        $existing = Read-BastionUndoData
+        # An undo file that exists but cannot be read is never treated as "no record": keep a
+        # copy first (support may recover it), or leave it untouched and save nothing.
+        $existing = $null
+        $undoState = Get-BastionJsonFileState -Path $script:undoFile
+        if ($undoState.State -eq "Ok") {
+            $existing = $undoState.Data
+        } elseif ($undoState.State -eq "Unreadable") {
+            $copy = Backup-BastionUnreadableFile -Path $script:undoFile
+            if (-not $copy) {
+                Write-Status ("Bastion's earlier undo record ({0}) could not be read ({1}) and could not be copied, so it was left as it is. The undo record for this Apply was NOT saved: Undo cannot reverse this Apply. Use System Restore to go back if you need to." -f $script:undoFile, $undoState.Detail) "Failed"
+                return
+            }
+            Write-Status ("Bastion's earlier undo record could not be read ({0}). A copy was kept at {1} for support. The new undo record covers this Apply only; for settings from before earlier Applies, use System Restore." -f $undoState.Detail, (Split-Path -Leaf $copy)) "Warn"
+        }
 
         # Services and firewall: earlier priors win, later Applies only add.
         $Data["DisabledServices"] = @(Merge-BastionUndoServiceList -Earlier $(if ($existing) { $existing.DisabledServices } else { $null }) -Later $Data["DisabledServices"])
@@ -966,7 +986,7 @@ function Save-UndoData($Data) {
                     $snap = Merge-BastionDnsSnapshot -Earlier $earlierSnap -Later $snap
                 } else {
                     $keepEarlierBlob = $true
-                    Write-Log "Earlier DNS snapshot cannot be decrypted by this Windows user; kept as is (not replaced)" -Level Warning
+                    Write-Log "The earlier DNS record was kept as it is (not replaced), so Undo can still use it from the Windows account that ran the first Apply." -Level Warning
                 }
             }
             if (-not $keepEarlierBlob) {
@@ -996,7 +1016,7 @@ function Save-UndoData($Data) {
                     $prior = $earlierPrior
                 } elseif ($existing.RdpHostPriorProtected) {
                     $keepEarlierBlob = $true
-                    Write-Log "Earlier RDP host prior cannot be decrypted by this Windows user; kept as is (not replaced)" -Level Warning
+                    Write-Log "The earlier Remote Desktop record was kept as it is (not replaced), so Undo can still use it from the Windows account that ran the first Apply." -Level Warning
                 }
             }
             if (-not $keepEarlierBlob) {
@@ -1045,10 +1065,10 @@ function Save-UndoData($Data) {
             $Data["HasDnsSnapshot"] = [bool]($Data["DnsSnapshotProtected"])
         }
 
-        $Data | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force
+        $Data | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force -ErrorAction Stop
         Set-BastionSensitiveFileAcl -Path $script:undoFile
     } catch {
-        Write-Log ("Undo save failed: {0}" -f $_.Exception.Message) -Level Warning
+        Write-Status ("Bastion could not save the undo record for this Apply ({0}). The changes from this Apply stay in place, but Undo may not reverse them. Use System Restore to go back if you need to." -f $_.Exception.Message) "Failed"
     }
 }
 
@@ -1101,7 +1121,7 @@ function Get-BastionRdpHostPriorFromUndo {
         if ($UndoData.RdpHostPriorProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$UndoData.RdpHostPriorProtected)
             if ($plain) { return ($plain | ConvertFrom-Json) }
-            Write-Status "Could not decrypt RDP host prior (wrong Windows user or damaged file)" "Warn"
+            Write-Status "Bastion could not read the saved Remote Desktop settings. Only the Windows account that ran Apply can read them (or the record is damaged). Sign in as that account and try again, or use Recovery (main menu 9) > Network > Remote access." "Warn"
             return $null
         }
         # Legacy / intermediate builds may have stored prior in plaintext.
@@ -1110,21 +1130,74 @@ function Get-BastionRdpHostPriorFromUndo {
     return $null
 }
 
+function Get-BastionJsonFileState {
+    <#
+    .SYNOPSIS
+      Tell a missing JSON record file apart from one that exists but cannot be read.
+    .DESCRIPTION
+      WHAT: Reads the file and parses it. State is Missing (no file), Ok (a JSON object)
+            or Unreadable (cannot be opened, empty, broken JSON, or not a JSON object).
+      WHY: Undo files must never be treated as "no record" when one exists: saving over a
+            damaged file would destroy the only copy, and Undo must not act on it.
+      RETURN: PSCustomObject @{ State; Data; Detail }. Never throws.
+    #>
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [PSCustomObject]@{ State = "Missing"; Data = $null; Detail = $null }
+    }
+    try {
+        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace([string]$raw)) { throw "the file is empty" }
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($obj -isnot [System.Management.Automation.PSCustomObject]) { throw "the file does not hold a Bastion record" }
+        return [PSCustomObject]@{ State = "Ok"; Data = $obj; Detail = $null }
+    } catch {
+        return [PSCustomObject]@{ State = "Unreadable"; Data = $null; Detail = [string]$_.Exception.Message }
+    }
+}
+
+function Backup-BastionUnreadableFile {
+    <#
+    .SYNOPSIS
+      Keep a copy of a record file Bastion cannot read, next to it, before it is replaced.
+    .DESCRIPTION
+      WHAT: Copies <name>.json to <name>.unreadable-<yyyyMMdd-HHmmss>.json in the same folder
+            and restricts the copy to SYSTEM + Administrators.
+      WHY: The damaged file may still help support recover settings. Bastion never deletes it.
+      RETURN: Full path of the copy, or $null if it could not be made (caller must then leave
+            the original untouched).
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $dir = Split-Path -Parent $Path
+        $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+        $ext = [System.IO.Path]::GetExtension($Path)
+        $dest = Join-Path $dir ("{0}.unreadable-{1}{2}" -f $stem, (Get-Date -Format "yyyyMMdd-HHmmss"), $ext)
+        $n = 1
+        while (Test-Path -LiteralPath $dest) {
+            $n++
+            $dest = Join-Path $dir ("{0}.unreadable-{1}-{2}{3}" -f $stem, (Get-Date -Format "yyyyMMdd-HHmmss"), $n, $ext)
+        }
+        Copy-Item -LiteralPath $Path -Destination $dest -ErrorAction Stop
+        Set-BastionSensitiveFileAcl -Path $dest
+        return $dest
+    } catch {
+        Write-Log ("Could not copy unreadable file {0}: {1}" -f $Path, $_.Exception.Message) -Level Warning -NoConsole
+        return $null
+    }
+}
+
 function Read-BastionUndoData {
     <#
     .SYNOPSIS
       Load Bastion-LastApply.json as a PSCustomObject, or $null if missing/bad.
     .DESCRIPTION
-      WHAT: Raw Get-Content + ConvertFrom-Json. Does not decrypt nested blobs.
-      WHY: Undo, Get-LastApplyInfo, and Recovery all share one read path.
+      WHAT: Get-BastionJsonFileState on the undo file. Does not decrypt nested blobs.
+      WHY: Undo, Get-LastApplyInfo, and Recovery all share one read path. Callers that
+            must tell "missing" from "unreadable" use Get-BastionJsonFileState.
       RETURN: Object or $null (never throws).
     #>
-    if (-not (Test-Path -LiteralPath $script:undoFile)) { return $null }
-    try {
-        return (Get-Content -LiteralPath $script:undoFile -Raw -ErrorAction Stop | ConvertFrom-Json)
-    } catch {
-        return $null
-    }
+    return (Get-BastionJsonFileState -Path $script:undoFile).Data
 }
 
 function Get-LastApplyInfo {

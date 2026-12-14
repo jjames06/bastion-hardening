@@ -112,6 +112,7 @@ $script:BastionReviewedStaticCalls = @{
     "[System.Exception]::new"                                 = "pure"
     "[System.IO.File]::ReadAllBytes"                          = "read"
     "[System.IO.File]::WriteAllText"                          = "Firefox policies.json (Set-FirefoxPolicyMode) and Defender health task script (Install-BastionDefenderHealthTask); not called by tests"
+    "[System.IO.Path]::GetExtension"                          = "pure"
     "[System.IO.Path]::GetFileNameWithoutExtension"           = "pure"
     "[System.IO.Path]::GetFullPath"                           = "pure"
     "[System.Management.ManagementDateTimeConverter]::ToDateTime" = "pure"

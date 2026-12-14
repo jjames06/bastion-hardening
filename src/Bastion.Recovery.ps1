@@ -56,8 +56,20 @@ function Invoke-UndoHardening {
     Write-Host ""
     Write-Host "  Will NOT: reinstall Appx/OneDrive, or reverse every registry tweak." -ForegroundColor DarkGray
     Write-Host ""
+    # A damaged undo record must not be guessed at: stop before asking for YES, change nothing.
+    $undoState = Get-BastionJsonFileState -Path $script:undoFile
+    if ($undoState.State -eq "Unreadable") {
+        Write-Host ("  Bastion's undo record could not be read ({0})." -f $undoState.Detail) -ForegroundColor Red
+        Write-Host ("  File: {0}" -f $script:undoFile) -ForegroundColor DarkGray
+        Write-Host "  Nothing was changed. Undo needs that record to know your settings from before Apply." -ForegroundColor Yellow
+        Write-Host "  To go back: use Windows System Restore (press Start, type rstrui, press Enter) and pick" -ForegroundColor White
+        Write-Host "  a point from before your first Apply, or turn on only what you need in the Recovery hubs (main menu 9)." -ForegroundColor White
+        Write-Host "  The file was left in place for support. The next Apply keeps a copy of it and starts a new record." -ForegroundColor DarkGray
+        Wait-ForKey
+        return
+    }
     if (-not (Read-ConfirmYes -Prompt "  Type YES to attempt Undo")) { return }
-    $undoData = Read-BastionUndoData
+    $undoData = $undoState.Data
     try {
         Set-Service Spooler -StartupType Automatic -ErrorAction SilentlyContinue
         Start-Service Spooler -ErrorAction SilentlyContinue
@@ -113,6 +125,8 @@ function Invoke-UndoHardening {
         $snap = Get-BastionDnsSnapshotFromUndo -UndoData $undoData
         if ($snap) {
             [void](Restore-BastionDnsFromSnapshot -Snapshot $snap)
+        } else {
+            Write-Host "  [DNS] DNS was not changed: the saved DNS settings can only be read by the Windows account that ran Apply." -ForegroundColor Yellow
         }
     }
     if ($undoData -and $undoData.RdpHostLocked) {
@@ -137,7 +151,7 @@ function Invoke-UndoHardening {
                 Write-Status ("RDP host restore failed: {0}" -f $_.Exception.Message) "Failed"
             }
         } else {
-            Write-Host "  [RDP host] Prior state unavailable (decrypt failed or not stored). Use Recovery > 3 Network > Remote access." -ForegroundColor Yellow
+            Write-Host "  [RDP host] Remote Desktop was not changed: the saved settings can only be read by the Windows account that ran Apply (or were not stored). Use Recovery > 3 Network > Remote access." -ForegroundColor Yellow
         }
     }
     Write-Host "  Undo finished (partial by design). Next step if issues remain: System Restore." -ForegroundColor Green

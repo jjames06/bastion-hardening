@@ -77,12 +77,14 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `tests/Validators.Tests.ps1` | Pure. Install-root paths, catalog-only winget IDs, interface GUID normalising. |
 | `tests/Manifest.Tests.ps1` | Pure. tools/Test-BastionManifest.ps1 and the bootstrap integrity check on copies of src (pass, mismatch, LF copy, unlisted, malformed, missing). |
 | `tests/Version.Tests.ps1` | Pure. ScriptVersion matches CHANGELOG, README, CODEMAP, SECURITY, every CODEMAP FILE header and the pack-release derivation. |
-| `tests/Config.Tests.ps1` | Pure. DPAPI Protect/Unprotect round trip and Bastion-Config.json save/load in TestDrive. |
+| `tests/Config.Tests.ps1` | Pure. DPAPI Protect/Unprotect round trip, Bastion-Config.json save/load in TestDrive, and the data folder lockdown (once per folder per session, again if the folder is recreated). |
 | `tests/System.DryRun.Tests.ps1` | System (CI only). Dry Run makes zero system-changing calls and prints its report. |
 | `tests/System.Apply.Tests.ps1` | System (CI only). Apply refuses without a restore point unless YES is typed. |
 | `tests/System.Undo.Tests.ps1` | System (CI only). Apply undo records (services, firewall, DNS, RDP) restored by Recovery Undo; CVE undo DPAPI-only. |
 | `tests/Undo.Tests.ps1` | Pure. Save-UndoData and Save-BastionCveUndo merge: earlier priors (services, firewall rules, DNS per adapter, RDP host, CVE values) always win; 16.0 and 16.0.1 undo files still load and merge; secrets DPAPI-only. |
 | `tests/System.UndoMerge.Tests.ps1` | System (CI only). Apply twice then Undo returns a fake PC to its state from before the first Apply (firewall rule by rule); Undo from a 16.0.1 file; CVE fixes twice then revert; revert from 16.0 and 16.0.1 CVE files. |
+| `tests/ErrorPaths.Tests.ps1` | Pure. 16.0.2 error paths: an unreadable undo or CVE undo file is copied, never overwritten blind; a failed undo save is listed in the Apply summary; DPAPI blobs from another Windows user, refused saved install locations and a lower-case yes each give plain-words messages. |
+| `tests/System.ErrorPaths.Tests.ps1` | System (CI only). Undo and CVE revert with a damaged record change nothing; Undo with DNS and RDP priors from another Windows user restores the services only and says why. |
 | `tests/fixtures/*.json` | Undo files in the exact 16.0 / 16.0.1 formats (Bastion-LastApply.json, Bastion-CveUndo.json). DPAPI blobs are placeholders, wrapped for the current user at test time. No CODEMAP header (JSON has no comments). |
 | `docs/TESTING.md` | How to run tests safely, what is CI-only and why, how the safety net works. |
 | `.gitattributes` | Pins CRLF for scripts and src\ so every way of getting the source matches the MANIFEST. Do not remove. |

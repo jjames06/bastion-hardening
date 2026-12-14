@@ -306,7 +306,7 @@ function Test-SafeInstallRoot {
             $fullNorm.StartsWith($w + '\', [StringComparison]::OrdinalIgnoreCase)) { $underWindows = $true }
     }
     if ($underWindows) {
-        return [PSCustomObject]@{ Ok = $false; Reason = "Blocked system path (the Windows folder)"; Path = $null }
+        return [PSCustomObject]@{ Ok = $false; Reason = "it is the Windows folder or inside it, where apps must not be installed"; Path = $null }
     }
     $lower = $fullNorm.ToLowerInvariant()
     foreach ($frag in $script:BlockedPathFragments) {
