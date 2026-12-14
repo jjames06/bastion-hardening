@@ -193,6 +193,8 @@ function Bind-BastionDataPaths {
     $script:cveUndoFile = Join-Path $LogDirectory "Bastion-CveUndo.json"
     $script:configFile = Join-Path $LogDirectory "Bastion-Config.json"
     $script:sessionFile = Join-Path $LogDirectory "Bastion-Session.json"
+    # A newly bound folder gets its own write probe (Ensure-BastionPaths).
+    $script:BastionDirProbedOk = $null
 }
 
 # Older versions could keep their data directly in this folder (no Bastion subfolder).
@@ -271,6 +273,9 @@ function Import-BastionLegacyTempState {
     return @($copied)
 }
 
+# Data folder whose write probe passed this session (lower case), so Ensure-BastionPaths probes once.
+$script:BastionDirProbedOk = $null
+
 function Ensure-BastionPaths {
     <#
     .SYNOPSIS
@@ -283,12 +288,23 @@ function Ensure-BastionPaths {
       ELEVATION: Creating under ProgramData typically needs admin.
     #>
     try {
-        # Re-resolve if preferred path became unusable mid-session
-        if (-not (Test-Path -LiteralPath $script:Config.LogDirectory) -or -not (Test-BastionDirWritable -Path $script:Config.LogDirectory)) {
+        # Re-resolve if preferred path became unusable mid-session. The write probe (a small
+        # file created and deleted) runs once per folder per session, not on every log line
+        # (16.0.2 review 2 nit); a folder that disappears is still noticed by Test-Path.
+        $dirKey = ([string]$script:Config.LogDirectory).TrimEnd('\').ToLowerInvariant()
+        $exists = Test-Path -LiteralPath $script:Config.LogDirectory
+        $probeOk = $exists -and ($script:BastionDirProbedOk -eq $dirKey)
+        if (-not $probeOk -and $exists) {
+            $probeOk = Test-BastionDirWritable -Path $script:Config.LogDirectory
+        }
+        if (-not $probeOk) {
+            $script:BastionDirProbedOk = $null
             $again = Resolve-BastionLogDirectory
             if ($again) {
                 Bind-BastionDataPaths -LogDirectory $again
             }
+        } else {
+            $script:BastionDirProbedOk = $dirKey
         }
         $backupDir = Join-Path $script:Config.LogDirectory "browser-policy-backups"
         foreach ($p in @($script:Config.LogDirectory, $script:tempDir, $backupDir)) {

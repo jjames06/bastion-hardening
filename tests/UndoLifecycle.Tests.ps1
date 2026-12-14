@@ -436,3 +436,42 @@ Describe "Recovery > Network 'Restore prior DNS now' takes the restored DNS out 
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog") -Scope Describe
     }
 }
+
+Describe "A CVE value Bastion added is only counted as reverted when Windows removed it (review 2 nit)" {
+    BeforeEach {
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -like "HKLM:*" }
+        Mock Get-ItemProperty { [PSCustomObject]@{ EnableX = 1 } } -ParameterFilter { $LiteralPath -like "HKLM:*" }
+    }
+
+    It "a removal Windows refuses throws, so the revert lists it as failed" {
+        # Write-Error (not throw): only -ErrorAction Stop turns it into a failure, as with the real cmdlet.
+        Mock Remove-ItemProperty { Write-Error "Requested registry access is not allowed (test)" }
+        { Restore-BastionRegDword -Path "HKLM:\SOFTWARE\Policies\Test" -Name "EnableX" -Prior $null } | Should -Throw "*not allowed (test)*"
+        $ok = $null
+        try { $ok = Invoke-BastionCveRevertItem -Item ([PSCustomObject]@{ Id = "T"; Kind = "RegDword"; Data = [PSCustomObject]@{ Path = "HKLM:\SOFTWARE\Policies\Test"; Name = "EnableX"; Prior = $null } }) } catch { $ok = "threw" }
+        $ok | Should -Be "threw"
+    }
+
+    It "a value that is already gone is the state from before: nothing to remove" {
+        Mock Get-ItemProperty { $null } -ParameterFilter { $LiteralPath -like "HKLM:*" }
+        Mock Remove-ItemProperty { throw "must not be called" }
+        { Restore-BastionRegDword -Path "HKLM:\SOFTWARE\Policies\Test" -Name "EnableX" -Prior $null } | Should -Not -Throw
+        Should -Invoke Remove-ItemProperty -Times 0 -Exactly
+    }
+
+    It "a value that exists is removed" {
+        Mock Remove-ItemProperty { }
+        Restore-BastionRegDword -Path "HKLM:\SOFTWARE\Policies\Test" -Name "EnableX" -Prior $null
+        Should -Invoke Remove-ItemProperty -Times 1 -Exactly
+    }
+}
+
+Describe "The Apply summary lists a repeated failure once, with a count (review 2 nit)" {
+    It "groups identical messages in first-seen order" {
+        $lines = @(Get-BastionGroupedFailureLines -Messages @("save failed", "Spooler: denied", "save failed", "save failed"))
+        $lines | Should -Be @("save failed (happened 3 times)", "Spooler: denied")
+    }
+    It "returns nothing for no failures" {
+        @(Get-BastionGroupedFailureLines -Messages @()).Count | Should -Be 0
+    }
+}

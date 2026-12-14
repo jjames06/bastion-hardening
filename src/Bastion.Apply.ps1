@@ -1180,6 +1180,29 @@ function Invoke-QuickHardening {
     }
 }
 
+function Get-BastionGroupedFailureLines {
+    <#
+    .SYNOPSIS
+      The Apply summary's failure lines, each message once, in first-seen order.
+    .DESCRIPTION
+      WHY: Apply saves the undo record before each part (16.0.2, S5). When saving fails, the
+            same message came up once per part and filled the summary (review 2 nit). A message
+            seen more than once now shows once, with "(happened N times)".
+      RETURN: [string[]].
+    #>
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Messages)
+    $order = [System.Collections.Generic.List[string]]::new()
+    $count = @{}
+    foreach ($m in @($Messages)) {
+        if ($null -eq $m) { continue }
+        if ($count.ContainsKey($m)) { $count[$m]++ } else { $count[$m] = 1; [void]$order.Add($m) }
+    }
+    $out = foreach ($m in $order) {
+        if ($count[$m] -gt 1) { "{0} (happened {1} times)" -f $m, $count[$m] } else { $m }
+    }
+    return @($out)
+}
+
 function Save-BastionApplyUndoProgress {
     <#
     .SYNOPSIS
@@ -1805,7 +1828,7 @@ function Invoke-ApplyHardening {
         $script:Stats.AlreadyConfigured, $script:Stats.Applied, $script:Stats.Failed, $script:Stats.ProgramsInstalled)
     if ($script:ApplyFailures.Count -gt 0) {
         Write-Host "  Failures:" -ForegroundColor Red
-        foreach ($f in $script:ApplyFailures) { Write-Host ("    - {0}" -f $f) -ForegroundColor Red }
+        foreach ($f in @(Get-BastionGroupedFailureLines -Messages $script:ApplyFailures)) { Write-Host ("    - {0}" -f $f) -ForegroundColor Red }
     }
     Write-Log ("Apply finished Applied={0} Failed={1}" -f $script:Stats.Applied, $script:Stats.Failed)
     Write-Host "  Reboot recommended if LSA or optional features changed." -ForegroundColor Yellow

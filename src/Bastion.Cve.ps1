@@ -133,13 +133,19 @@ function Restore-BastionRegDword {
     param([string]$Path, [string]$Name, $Prior)
     try {
         if ($null -eq $Prior) {
+            # The value did not exist before. Remove it with errors on, so a removal Windows refuses
+            # is reported as not reverted (16.0.1 and earlier counted it as reverted). Already gone
+            # is the state from before, so that is fine.
             if (Test-Path -LiteralPath $Path) {
-                Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+                $now = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+                if ($null -ne $now) {
+                    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+                }
             }
             return
         }
-        if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
-        New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType DWord -Value ([int]$Prior) -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType DWord -Value ([int]$Prior) -Force -ErrorAction Stop | Out-Null
     } catch {
         throw
     }

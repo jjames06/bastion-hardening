@@ -160,9 +160,43 @@ Describe "Write-Log with a data folder whose name is not Bastion (legacy flat C:
     It "notes the skipped directory ACL once per session, not on every log line" {
         Write-Log "second line" -NoConsole
         Write-Log "third line" -NoConsole
-        $script:WritableCalls | Should -Be 2
+        $script:WritableCalls | Should -Be 0 -Because "the data folder's write probe runs once per session, not on every log line (review 2 nit)"
         Get-SkipLineCount | Should -Be 1
         @(Select-String -LiteralPath $script:logFile -Pattern "second line|third line").Count | Should -Be 2
+    }
+}
+
+Describe "The data folder write probe runs once per session (review 2 nit)" {
+    BeforeAll {
+        $script:ProbeDir = Join-Path $TestDrive "ProbeOnce\Bastion"
+        New-Item -ItemType Directory -Path $script:ProbeDir -Force | Out-Null
+        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
+        $script:ProbeCalls = 0
+        Mock Test-BastionDirWritable { $script:ProbeCalls++; $true }
+    }
+    AfterAll { Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion") }
+
+    It "probes the first time and not again for later log lines" {
+        Write-Log "one" -NoConsole
+        Write-Log "two" -NoConsole
+        Write-Log "three" -NoConsole
+        $script:ProbeCalls | Should -Be 1
+    }
+
+    It "probes again after the folder is bound again" {
+        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
+        Write-Log "four" -NoConsole
+        $script:ProbeCalls | Should -Be 2
+    }
+
+    It "a probe that fails is tried again next time (it is not remembered)" {
+        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
+        Mock Test-BastionDirWritable { $script:ProbeCalls++; $false }
+        Mock Resolve-BastionLogDirectory { $null }
+        $script:ProbeCalls = 0
+        [void](Ensure-BastionPaths)
+        [void](Ensure-BastionPaths)
+        $script:ProbeCalls | Should -Be 2
     }
 }
 
