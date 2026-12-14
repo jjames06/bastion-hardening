@@ -181,6 +181,7 @@ Release rules (from 16.0.2):
 1. Any change that ships to users gets a new version number and a `CHANGELOG.md` entry in the same pull request.
 2. A published release zip is **never** replaced. Fix forward with a new version.
 3. Pack elevated with `tools/pack-release.ps1`, upload the zip plus `SHA256SUMS.txt`, then update the matching "What's new" notes on the official site in the same release window.
+   The zip is reproducible (same bytes from the same commit) only when it is packed with **Windows PowerShell 5.1**, which the release workflow uses. PowerShell 7 compresses with different .NET deflate code, so its zip has the same files inside but different bytes and a different SHA256. Always compare hashes of zips packed with 5.1.
 
 **Public site note:** Official site download and GitHub **Latest** follow the last published zip. This tree is modular (plain-text `src\`, MANIFEST integrity; source never encrypted).
 

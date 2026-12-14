@@ -52,13 +52,20 @@ Print Spooler.
   Nothing is renamed until you type YES for Apply; if you cancel, everything stays as it was.
 - **Undo records from 16.0 keep working.** For firewall groups saved by 16.0, Undo still
   turns on every incoming rule in the group, as 16.0 did, because those records do not say
-  which rules were already off. Records from 16.0 also do not hold the firewall profile
-  settings, so after Undo Windows Firewall stays on with incoming connections blocked by
-  default; Undo says so. Records made by 16.0.2 are exact.
+  which rules were already off. The exception is remote access and file sharing (Remote
+  Desktop, Windows Remote Management, Remote Assistance, File and Printer Sharing): Undo
+  leaves those off and tells you how to turn them on yourself (see Security). Records from
+  16.0 also do not hold the firewall profile settings, so Undo turns Windows Firewall on for
+  every network type and leaves incoming connections blocked by default; Undo says so.
+  Records made by 16.0.2 are exact.
 - **You set up the daily Defender health check** (Recovery, main menu 9 > 6 > Defender > 5,
-  option 4) with an older version: it still runs a script from the old folder. Bastion tells
-  you at start. Remove it there (option 5) and install it again (option 4), and it runs from
-  the new folder.
+  option 4) with an older version: it runs as SYSTEM (full control of the PC) from a script
+  in the old folder, which another account may be able to change. The first time 16.0.2
+  starts, it explains this and asks you to type a capital Y or N. **Y** (recommended) puts a
+  locked copy of the script in `C:\ProgramData\Bastion`, checks it, and points the task
+  there. **N** turns the old task off; install it again any time from Recovery (main menu 9 >
+  6 > Defender > 5, option 4). If the move cannot be checked, or no answer is given, Bastion turns the
+  task off rather than leave it pointing at the old folder.
 
 ### Security
 - **Bastion's data folder moved to `C:\ProgramData\Bastion`.** Bastion creates it with only
@@ -79,20 +86,49 @@ Print Spooler.
   Bastion's own lists, DNS addresses, Remote Desktop), and anything invalid is skipped with a
   warning. Bastion writes each record to a new file that is locked from the moment it
   exists, then swaps it in.
-- **Undo asks before it would turn Windows Firewall off.** If an undo record says the
-  firewall was off for a network type, or that incoming connections were allowed by
-  default, Undo says so plainly and asks first. Pressing Enter (recommended) keeps the
-  firewall on with incoming connections blocked; typing `OFF` puts it back exactly as
-  recorded. Everything else Undo restores is not affected. We added this because a real
-  "off before Bastion" is rare, while a planted record would want exactly that, and we
-  cannot rule out that a file in an older, less protected folder was changed before 16.0.2.
+- **We never lower your security.** Undo, Recovery and the CVE revert put your own settings
+  back, but never below what Windows itself ships with, and they no longer ask you to choose
+  a weaker setting. If you want one, you change it yourself in Windows; Bastion tells you
+  where and why it did not do it for you.
+  - **Windows Firewall stays on** for every network type after Undo, and incoming
+    connections stay blocked by default even if the record says they were allowed. Your
+    outgoing setting and your own firewall rules are put back as recorded. (This replaces
+    the "type OFF" question in earlier 16.0.2 builds.)
+  - **Remote Desktop stays off.** Undo and Recovery never turn Remote Desktop on or start its
+    service; Remote Desktop Services is set back no higher than Manual. If Remote Desktop was
+    on before Apply, Bastion says so; to use it again, turn it on in Settings > System >
+    Remote Desktop, and give access only to accounts you trust.
+  - **Remote access rules stay off.** Undo never turns on the firewall rules for Remote
+    Desktop, Windows Remote Management, Remote Assistance or File and Printer Sharing, and
+    says how to turn each on yourself.
+  - **Risky CVE settings stay secure.** The CVE revert (Recovery hub 7) never puts back
+    AlwaysInstallElevated, WDigest password caching, Remote Desktop without Network Level
+    Authentication, or the two Point and Print settings that let anyone install printer
+    drivers. It leaves the secure setting, or removes the value where "not set" is the
+    Windows default, and says what it kept and why. CVE undo records written by 16.0 (in
+    plain text) are never merged into a new protected record; they are set aside.
+  - **Services** with no recorded start type go back to Manual, never Automatic. Remote
+    Registry stays Disabled unless the record says otherwise, and is never set to Automatic;
+    Remote Desktop Services is never set to Automatic either.
+- **The old Defender health task** (see "Who should check what") is never left running as
+  SYSTEM from a folder another account may be able to change.
 - **Older files are copied one by one.** Your files from the older folder are not trusted
   because of where they are: each file is checked on its own and copied into a new locked
   file. The Follina backup (`ms-msdt-follina-backup.reg`) is restored only from a fresh,
   locked copy that Bastion makes in its own folder right before it uses it.
 - **One Bastion window at a time.** If Bastion is already open on the PC (even for another
   signed-in user), a second window says so plainly and does not start, so two windows can
-  never change settings or records at the same time.
+  never change settings or records at the same time. The lock is a file in Bastion's
+  admin-only folder, so a standard account cannot block Bastion by holding the lock first; if
+  Bastion sees that another account tried, it says so and carries on. If the lock is really
+  held, sign out the other accounts on the PC (or restart it) and start Bastion again.
+- **An unsafe data folder is moved aside in one step.** Bastion renames it with a single
+  Windows rename, so nothing in it is copied or changed. If Windows will not allow the
+  rename (for example a file in it is open), Bastion changes nothing and tells you: sign out
+  every other account (or restart), sign in as an administrator, delete
+  `C:\ProgramData\Bastion`, then start Bastion again. A folder another account creates in the
+  moment between Bastion's check and Bastion creating it is caught and moved aside on the same
+  start.
 - Links that Bastion opens for you (motherboard, graphics driver and vendor support pages)
   are now fully checked before Windows opens them. Bastion only opens a plain `https://`
   web address with a normal host name: no other kinds of link, no addresses with spaces,
@@ -137,8 +173,8 @@ Print Spooler.
   nothing changes until you answer.
 - **Firewall profiles after Undo.** Apply turns Windows Firewall on for every network type
   and blocks incoming connections by default, but Undo never put those settings back. Apply
-  now records them and Undo restores them (and asks first before turning the firewall off,
-  see Security).
+  now records them and Undo restores them, never turning the firewall off or allowing
+  incoming connections by default (see Security).
 - **Undo now tells you what it did.** Undo used to say "Undo finished" even when parts of it
   failed. It now checks every service, firewall rule, DNS and Remote Desktop step, ends with
   "restored N, could not restore M", and lists each item it could not restore with what to
@@ -148,7 +184,11 @@ Print Spooler.
   record, so fixes from an earlier run dropped out of it, and running the same fix again
   saved the value Bastion had set as the "original". CVE undo now keeps every earlier
   record and the first value it saw for each setting, says how many fixes it reverted, and
-  sets its record aside after a revert like Undo does.
+  sets its record aside after a revert like Undo does. Each fix now saves its undo record
+  before it changes a setting, the same way Apply does; if that save fails, Bastion skips that
+  fix and says so.
+- **Follina workaround.** Bastion removes `ms-msdt` only after Windows confirms the backup
+  export worked and a new backup file is there. Otherwise it changes nothing and says so.
 - **Firewall rules after Undo.** Undo turned on every incoming rule in a group, including
   rules that were already off before you ever ran Bastion. Bastion now records each rule it
   turns off and Undo turns back on only those.
@@ -219,7 +259,11 @@ Print Spooler.
   permission checks on real folders, so a mistake in them cannot hide behind test stand-ins.
 - The release build now checks every file against its integrity hash and test-loads the
   exact files that go into the zip before the zip is created. The zip is built the same way
-  every time (same file order and file dates), and an automated build from the version tag
+  every time (same file order and file dates); the bytes are identical only when it is built
+  with Windows PowerShell 5.1, which the release build uses (PowerShell 7 compresses
+  differently, with the same files inside). The release build accepts only a plain version
+  tag such as `v16.0.2` that matches Bastion's version exactly. An automated build from the
+  version tag
   puts it, with a `SHA256SUMS.txt` file to check your download, on a draft release that we
   review before we publish it.
 - This changelog is new and is included in the release zip.

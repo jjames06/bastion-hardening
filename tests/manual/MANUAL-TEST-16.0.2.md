@@ -5,9 +5,13 @@ customers, so it is not in the release zip. The automated tests already cover th
 with fake Windows objects on throwaway GitHub machines. This checklist proves the same thing on
 a real Windows PC:
 
-- Apply twice, then Undo, and the PC is back to how it was before the first Apply.
+- Apply twice, then Undo, and the PC is back to how it was before the first Apply, except
+  that Undo never leaves the PC less protected than Windows does by default: Remote Desktop
+  and the remote-access firewall rules stay off, and Windows Firewall stays on.
 - Change something yourself, Apply, Undo again, and the PC is back to how it was before the
   **second** cycle. Your own change is not undone.
+- The old Defender health task, the CVE revert, and the firewall rule above ("we never lower
+  security") behave as the changelog says.
 
 Follow the steps in order. Each step says what you should see. Text in quotes marked **should
 look like** comes from Bastion: the exact words or numbers may differ a little, but the meaning
@@ -121,7 +125,8 @@ screen is fine) and carry on only if the step says you can.
 6. **Turn Remote Desktop on.** Press Start, open **Settings > System > Remote Desktop**, and set
    **Remote Desktop** to **On** (confirm when asked).
 
-   Expected: the switch shows **On**. This makes sure Undo has to turn Remote Desktop back on.
+   Expected: the switch shows **On**. This checks that Undo does **not** turn Remote Desktop
+   back on (16.0.2 never does; it tells you how to turn it on yourself).
 
 7. **Turn one Network Discovery rule on and another off.** In PowerShell run:
 
@@ -243,13 +248,18 @@ screen is fine) and carry on only if the step says you can.
 
     Expected: lines that should look like "Service LanmanServer start type restored to
     Automatic", "Firewall profile Public restored (...)", "[DNS] Restoring prior DNS from
-    encrypted snapshot...", "[RDP host] Restoring prior system RDP / TermService state..." and
-    "fDenyTSConnections restored to 0", then a green line that should look like **"Undo
+    encrypted snapshot...", "[RDP host] Remote Desktop stays off; setting its service start
+    type..." and "Remote Desktop kept off; Remote Desktop Services start type Manual", then a
+    green line that should look like **"Undo
     finished: restored 25, could not restore 0."** (the first number depends on the PC; the
     second must be 0). There is **no** line saying Print Spooler was restored. A cyan line
     should look like "Note: Print Spooler (printing) is off, and this record did not say how it
     was before Apply, so Undo left it as it is." That is expected: it was off before Apply
-    (step 8), so Bastion had nothing to record. Write down any other "Note:" line. There is no
+    (step 8), so Bastion had nothing to record. Two more notes are expected: one that should
+    look like "Remote Desktop was on before Apply. Bastion leaves it off ... Settings > System >
+    Remote Desktop ... accounts you trust", and one that should look like "Bastion left these
+    firewall rules off: Remote Desktop ..." with how to turn each on. Write down any other
+    "Note:" line. There is no
     line saying the DNS or Remote Desktop settings could not be read. Press a key, then `0` and
     Enter to return to the main menu.
 
@@ -260,19 +270,24 @@ screen is fine) and carry on only if the step says you can.
     Compare-TestState before after-undo
     ```
 
-    Expected: five lines that each end in `same`:
-    - `services.csv` (every Bastion service has its start type from step 9; Print Spooler is
-      still Disabled, as you set it in step 8).
-    - `firewall.csv` (every rule in Bastion's groups is on or off exactly as before; the rule you
-      turned off in step 7 is still off).
-    - `profiles.csv` (Windows Firewall on, and default inbound and outbound, as before).
-    - `dns.csv` (each network adapter has the DNS servers it had in step 9, not the provider
-      from step 11 or step 15).
-    - `rdp.csv` (Remote Desktop on, as you set it in step 6).
+    Expected: three lines that end in `same`, and two that differ only as described:
+    - `services.csv` same (every Bastion service has its start type from step 9; Print Spooler
+      is still Disabled, as you set it in step 8).
+    - `profiles.csv` same (Windows Firewall on, and default inbound and outbound, as before).
+    - `dns.csv` same (each network adapter has the DNS servers it had in step 9, not the
+      provider from step 11 or step 15).
+    - `firewall.csv` differs **only** in rules of the Remote Desktop, Windows Remote Management,
+      Remote Assistance and File and Printer Sharing groups that were on before: they stay off.
+      Every Network Discovery and mDNS rule is exactly as before (the rule you turned off in
+      step 7 is still off). Any other difference is a FAIL.
+    - `rdp.csv` differs: Remote Desktop is now **off** (`fDenyTSConnections` 1) and Remote
+      Desktop Services is Manual and not running. That is the 16.0.2 rule, not a bug.
 
-    Also check in **Settings > System > Remote Desktop** that the switch is **On**.
+    Then follow Bastion's note to turn Remote Desktop back on yourself: **Settings > System >
+    Remote Desktop**, switch **On**. Expected: the switch shows **On** and Windows turns the
+    Remote Desktop firewall rules on by itself. This checks that the words in the note work.
 
-    If any line differs, copy the whole output into your notes. That is a finding: do not
+    If anything else differs, copy the whole output into your notes. That is a finding: do not
     release until it is explained.
 
 19. **Undo with nothing left to undo.** In Bastion press `9`, then `1`.
@@ -321,7 +336,9 @@ change you made yourself after the first Undo.
     Compare-TestState before2 after-undo2
     ```
 
-    Expected: five lines that each end in `same`. In particular Remote Desktop is still **Off**,
+    Expected: five lines that each end in `same` (if a Remote Desktop, Remote Assistance or File
+    and Printer Sharing rule was on in `before2`, it stays off: that is expected, as in step 18).
+    In particular Remote Desktop is still **Off**,
     RemoteRegistry is still **Disabled**, Print Spooler is still **Disabled**, the first rule
     from step 7 is still off, and your adapter's DNS is `8.8.4.4` again (not the DNS from step 9
     and not Bastion's provider). If Remote Desktop came back **On** or the DNS is not `8.8.4.4`,
@@ -506,8 +523,9 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Compare-TestState before3 after-undo3
     ```
 
-    Expected: five lines that end in `same`. RemoteRegistry is still **Disabled** (your change
-    from step 30). If RemoteRegistry is back to Manual, record a FAIL.
+    Expected: five lines that end in `same` (remote-access firewall rules that were on before
+    stay off, as in step 18). RemoteRegistry is still **Disabled** (your change from step 30).
+    If RemoteRegistry is back to Manual, record a FAIL.
 
 33. **Now the N answer.** In PowerShell run
     `Set-Service -Name RemoteRegistry -StartupType Manual`. Repeat step 29 (Apply and Undo with
@@ -539,26 +557,69 @@ question appears and that both answers do what they say. Do Parts A to F first.
 35. **Put things back.** Run `Set-Service -Name RemoteRegistry -StartupType Manual` (or the start
     type `before\services.csv` shows). Expected: no output.
 
-## Part H: Undo asks before it would turn Windows Firewall off
+## Part H: Undo never turns Windows Firewall off or lets incoming connections in
 
-36. **Turn the firewall off for Public networks, Apply, then Undo.** In PowerShell:
+36. **Turn the firewall off for Public networks and allow incoming connections, Apply, then
+    Undo.** In PowerShell:
 
     ```powershell
-    Set-NetFirewallProfile -Profile Public -Enabled False
+    Set-NetFirewallProfile -Profile Public -Enabled False -DefaultInboundAction Allow -DefaultOutboundAction Block
     ```
 
     In Bastion (same four sections), press `8`, type `YES`. Apply turns the firewall back on.
     Then press `9`, `1`.
 
-    Expected, before the YES prompt: yellow lines that should look like "Important: this undo
-    record says Windows Firewall was less protective before Apply:" and "- Public networks: the
-    firewall was OFF", then "Type OFF to put the firewall back exactly as recorded." and "Press
-    Enter (recommended) to keep Windows Firewall ON ...". Press Enter. Expected: "Windows
-    Firewall stays on with inbound blocked for those networks." Type `YES`. Undo finishes, and a
-    note should look like "Windows Firewall for Public networks was kept on with inbound blocked,
-    as you chose."
+    Expected: Bastion does **not** ask about the firewall (earlier 16.0.2 builds asked you to
+    type `OFF`; that question is gone). Before the YES prompt a grey line should look like
+    "Never: turn the firewall off, allow incoming connections by default, or turn on Remote
+    Desktop, remote management or file sharing." Type `YES`. Undo finishes, and a note should
+    look like "Windows Firewall for Public networks: the record says the firewall was off and
+    incoming connections were allowed by default before Apply. Bastion kept the firewall on and
+    blocking incoming connections ... Windows Security > Firewall and network protection."
 
-    Check: `Get-NetFirewallProfile -Profile Public | Select-Object Enabled` shows `True`.
+    Check: `Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultInboundAction,
+    DefaultOutboundAction` shows `True` for all three, Public inbound `Block`, and Public
+    outbound `Block` (your own outbound setting is restored as recorded).
+
+37. **Put it back.** `Set-NetFirewallProfile -Profile Public -DefaultOutboundAction NotConfigured`.
+    Expected: no output.
+
+## Part I: the old Defender health task from an older Bastion
+
+38. **Set up the old task with 16.0.** Start Bastion 16.0 (from Part G), open Recovery (main
+    menu 9) > 6 > Defender > 5, choose 4 and answer Y to install the daily Defender health task.
+    Close Bastion. In PowerShell run
+    `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).Actions.Arguments`.
+    Expected: a path under `C:\Temp\Bastion`.
+
+39. **Start 16.0.2 and answer Y.** Expected, right after start: a yellow line "Important: a
+    security risk from an older Bastion", the old script path, and "Type Y to move it, or N to
+    turn it off". Type `y` (small). Expected: "Invalid input. Type a capital Y or capital N".
+    Type `Y`. Expected: a line that should look like "The daily Defender health task now runs a
+    locked copy from C:\ProgramData\Bastion." Check the arguments again (step 38 command):
+    the path is now `C:\ProgramData\Bastion\Bastion-DefenderUpdateHealth.ps1`. Close and start
+    Bastion again: no question this time.
+
+40. **Answer N.** Repeat step 38 (16.0 installs the task again in `C:\Temp\Bastion`), start
+    16.0.2 and type `N`. Expected: "The old daily Defender health task is turned off." Check:
+    `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).State` shows `Disabled`. Start
+    16.0.2 again: only an information line, no question. Remove the task in Recovery > 6 >
+    Defender > 5, option 5.
+
+## Part J: the CVE revert never puts back a risky setting
+
+41. **Turn WDigest password caching on, fix it, then revert.** In PowerShell:
+
+    ```powershell
+    Set-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest -Name UseLogonCredential -Value 1 -Type DWord
+    ```
+
+    In Bastion use menu C to run the WDigest fix, then Recovery (main menu 9) > 7 to revert the
+    CVE fixes. Expected: a line that should look like "Kept secure: WDigest sign-in caching was
+    on before; it keeps Windows passwords readable in memory. Bastion left it off (not set, the
+    Windows default)." Check:
+    `Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest -Name UseLogonCredential -ErrorAction SilentlyContinue`
+    shows nothing (the value is not set). If it shows `1`, record a FAIL.
 
 ## Recording results
 
