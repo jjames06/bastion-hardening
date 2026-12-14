@@ -1,0 +1,19 @@
+# Bastion runs only on Windows. src\MANIFEST.sha256 hashes the Windows (CRLF)
+# copies of the modules, and cmd.exe can misparse a .bat saved with LF line
+# endings. Pin CRLF so every way of getting the source gives the same bytes:
+# git clone (any core.autocrlf setting), GitHub "Download ZIP", and git archive.
+* text=auto
+
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sha256 text eol=crlf
+src/** text eol=crlf
+Bastion-Banner.utf8.txt text eol=crlf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.zip binary

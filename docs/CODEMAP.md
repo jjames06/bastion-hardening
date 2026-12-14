@@ -1,6 +1,6 @@
 # Bastion code map
 
-Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0**.
+Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0.1** (see CHANGELOG.md).
 
 Not Rampart (hostname checker, [jjames06/Rampart](https://github.com/jjames06/Rampart)) and not the practice website. This program never points at a URL.
 
@@ -13,7 +13,7 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 ## Load order (`src`)
 
 1. `Bastion.Init.ps1` — paths, stats, catalogs. No functions.
-2. `Bastion.Core.ps1` — log, menu primitives, `Open-UrlSafe`.
+2. `Bastion.Core.ps1` — log, menu primitives, `Open-UrlSafe` (https-only, validated by `ConvertTo-BastionSafeHttpsUri`).
 3. `Bastion.Config.ps1` — JSON config, DPAPI undo secrets.
 4. `Bastion.Programs.ps1` — catalog-only winget.
 5. `Bastion.Services.ps1` — services, firewall groups, tasks.
@@ -65,5 +65,9 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `tools/New-BastionSourceManifest.ps1` | Rebuild src/MANIFEST.sha256 after editing any Bastion.*.ps1. |
 | `tools/Split-BastionMonolith.ps1` | Historical one-time splitter that created the modular src\ layout from v15.8.4 monolith. Do not run against current tree. |
 | `tools/archive/Bastion-Hardening-v15.8.4-monolith.ps1` | Frozen pre-modular Bastion (v15.8.4) kept so reviewers can diff the split. Not shipped in the user zip. |
-| `tools/pack-release.ps1` | Build dist/bastion-hardening-v16.0.zip with src, bat, licence, docs/wiki. Smoke-load the ps1. |
+| `tools/pack-release.ps1` | Build dist/bastion-hardening-v<ScriptVersion>.zip (forward-slash entries) with src, bat, licence, CHANGELOG, docs/wiki. Verifies the staged MANIFEST and smoke-loads the staged copy first. |
+| `tools/Test-BastionManifest.ps1` | Read-only check that src\MANIFEST.sha256 matches a src folder and lists every module. Used by CI and before a PR. |
+| `.github/workflows/ci.yml` | Release-safety CI: MANIFEST vs checkout and vs a git-archive (Download ZIP) copy, smoke load on 5.1 and 7, real packer run. Never runs Apply or Dry Run. |
+| `.gitattributes` | Pins CRLF for scripts and src\ so every way of getting the source matches the MANIFEST. Do not remove. |
+| `CHANGELOG.md` | Customer-facing list of what changed in each published version. Ships in the zip. |
 | `tools/publish-wiki.ps1` | Sync docs/wiki to the GitHub wiki remote. |

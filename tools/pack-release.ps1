@@ -1,12 +1,12 @@
 ﻿#Requires -Version 5.1
 # CODEMAP FILE: tools/pack-release.ps1
-# Product: Bastion Hardening Framework v16.0 — selective Windows 10/11 hardening
-# Role: Build dist/bastion-hardening-v16.0.zip with src, bat, licence, docs/wiki. Smoke-load the ps1.
+# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Role: Build dist/bastion-hardening-v<Version>.zip with src, bat, licence, docs/wiki, CHANGELOG. Verify the staged MANIFEST.
 # Called by: Operator for GitHub release assets.
-# Calls: New-BastionSourceManifest, Compress-Archive, BastionSmokeLoadOnly.
-# Invariants: Do not bump 16.0 here unless a numbered release is intended. Do not include tools/archive monolith.
+# Calls: New-BastionSourceManifest, System.IO.Compression (forward-slash entry names per ZIP APPNOTE 4.4.17).
+# Invariants: Default Version matches ScriptVersion in src/Bastion.Init.ps1. Never re-upload a different zip under a published version. Do not include tools/archive monolith.
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
-# Map: docs/CODEMAP.md — read that file first for the run/load graph.
+# Map: docs/CODEMAP.md - read that file first for the run/load graph.
 <#
 .SYNOPSIS
   Build the official Bastion release zip so Extract creates one folder.
@@ -14,12 +14,13 @@
 .DESCRIPTION
   Layout inside the zip:
 
-    bastion-hardening-v16.0/
+    bastion-hardening-v16.0.1/
       Bastion-Hardening.bat
       Bastion-Hardening.ps1
       tools-elevate-self.ps1
       tools-run-bootstrap.ps1
-      src\
+      CHANGELOG.md
+      src/
         Bastion.*.ps1
         MANIFEST.sha256
       ...
@@ -29,7 +30,8 @@
   together (not loose files at the extract root).
 
 .PARAMETER Version
-  Version label without leading v (e.g. 16.0). Default: BASTION_RELEASE_VERSION env or 16.0.
+  Version label without leading v (e.g. 16.0.1). Default: BASTION_RELEASE_VERSION env, else
+  ScriptVersion read from src/Bastion.Init.ps1 (so the zip name can never drift from the program).
 
 .PARAMETER OutputDir
   Where to write the zip. Default: repo root \dist
@@ -37,14 +39,18 @@
 .PARAMETER SkipManifestRegen
   Do not regenerate src\MANIFEST.sha256 before packing (use existing).
 
+.PARAMETER SkipSmokeLoad
+  Skip the elevated smoke load of the staged copy (only for non-elevated dry packs; never publish such a zip).
+
 .EXAMPLE
-  pwsh -File tools/pack-release.ps1 -Version 16.0
+  pwsh -File tools/pack-release.ps1
 #>
 [CmdletBinding()]
 param(
-  [string]$Version = $(if ($env:BASTION_RELEASE_VERSION) { $env:BASTION_RELEASE_VERSION } else { "16.0" }),
+  [string]$Version = $(if ($env:BASTION_RELEASE_VERSION) { $env:BASTION_RELEASE_VERSION } else { "" }),
   [string]$OutputDir = "",
-  [switch]$SkipManifestRegen
+  [switch]$SkipManifestRegen,
+  [switch]$SkipSmokeLoad
 )
 
 Set-StrictMode -Version Latest
@@ -63,10 +69,26 @@ if (-not $OutputDir) {
   $OutputDir = Join-Path $RepoRoot "dist"
 }
 
+# The program's own version (src/Bastion.Init.ps1 ScriptVersion) is the single
+# source of truth. The zip name must never drift from what the program prints.
+$initPath = Join-Path $RepoRoot "src\Bastion.Init.ps1"
+$initMatch = Select-String -LiteralPath $initPath -Pattern '^\s*ScriptVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
+if (-not $initMatch) {
+  throw "Could not read ScriptVersion from $initPath"
+}
+$ScriptVersion = $initMatch.Matches[0].Groups[1].Value
+
 # Normalize "v15.9.7" and bare "15.9.7" to the same folder/zip names.
+if ([string]::IsNullOrWhiteSpace($Version)) {
+  $Version = $ScriptVersion
+}
 $Version = $Version.Trim().TrimStart("v", "V")
 if ($Version -notmatch '^\d+(\.\d+)*([A-Za-z0-9._-]+)?$') {
   throw "Invalid Version '$Version' (expected like 15.9.0)."
+}
+# Pre-release labels (16.1-rc1) may extend ScriptVersion; the numeric part must match.
+if (($Version -split '-', 2)[0] -ne $ScriptVersion) {
+  throw "Version '$Version' does not match ScriptVersion '$ScriptVersion' in src/Bastion.Init.ps1. Bump ScriptVersion first."
 }
 
 $FolderName = "bastion-hardening-v$Version"
@@ -117,6 +139,7 @@ try {
     "NOTICE",
     "README.md",
     "SECURITY.md",
+    "CHANGELOG.md",
     "docs",
     "src"
   )
@@ -145,14 +168,73 @@ try {
     Remove-Item -LiteralPath $zipPath -Force
   }
 
-  # Compress the folder so the zip root is bastion-hardening-vX.Y/
-  Compress-Archive -Path $StageDir -DestinationPath $zipPath -CompressionLevel Optimal
+  # Verify the STAGED copy exactly as a customer would run it: every MANIFEST
+  # entry must hash-match, then the real bootstrap must smoke-load from the stage.
+  $stagedSrc = Join-Path $StageDir "src"
+  $manifestLines = Get-Content -LiteralPath (Join-Path $stagedSrc "MANIFEST.sha256")
+  $checked = 0
+  foreach ($line in $manifestLines) {
+    if ($line -notmatch '^\s*([0-9A-Fa-f]{64})\s+\*?(\S+)\s*$') { continue }
+    $expected = $Matches[1].ToUpperInvariant()
+    $rel = $Matches[2]
+    $actual = (Get-FileHash -LiteralPath (Join-Path $stagedSrc $rel) -Algorithm SHA256).Hash.ToUpperInvariant()
+    if ($actual -ne $expected) {
+      throw "Staged integrity failed for src/${rel}: MANIFEST $expected, file $actual. Regenerate the MANIFEST (omit -SkipManifestRegen)."
+    }
+    $checked++
+  }
+  if ($checked -lt 1) {
+    throw "Staged MANIFEST contained no file entries."
+  }
+  Write-Host "Staged integrity OK ($checked files)."
+
+  if ($SkipSmokeLoad) {
+    Write-Warning "Smoke load skipped (-SkipSmokeLoad). Do not publish a zip that was not smoke-loaded."
+  }
+  else {
+    # Smoke load needs an elevated process (the bootstrap's admin gate runs first).
+    # It only dot-sources modules and probes commands; it changes nothing on the PC.
+    $winPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $smokeOut = & $winPs -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $StageDir "Bastion-Hardening.ps1") -BastionSmokeLoadOnly 2>&1
+    $smokeCode = $LASTEXITCODE
+    $smokeOut | ForEach-Object { Write-Host "  smoke: $_" }
+    if ($smokeCode -ne 0 -or -not ($smokeOut -match "Bastion smoke load OK v$([regex]::Escape($ScriptVersion)) ")) {
+      throw "Smoke load of the staged release failed (exit $smokeCode). Run elevated, or fix the error above."
+    }
+  }
+
+  # Build the zip with System.IO.Compression so every entry name uses forward
+  # slashes (ZIP APPNOTE 4.4.17.1). Windows PowerShell 5.1 Compress-Archive
+  # writes backslashes, which non-Windows extractors turn into literal file names.
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $stageFull = (Resolve-Path -LiteralPath $StageRoot).ProviderPath.TrimEnd('\') + '\'
+  $files = Get-ChildItem -LiteralPath $StageDir -Recurse -File | Sort-Object FullName
+  $fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::CreateNew)
+  try {
+    $archive = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+      foreach ($f in $files) {
+        $entryName = $f.FullName.Substring($stageFull.Length).Replace('\', '/')
+        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+      }
+    }
+    finally {
+      $archive.Dispose()
+    }
+  }
+  finally {
+    $fs.Dispose()
+  }
 
   # Sanity: required product entry points and modular src must exist inside FolderName/
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
   $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
   try {
-    $norm = @($zip.Entries | ForEach-Object { ($_.FullName -replace '\\', '/').TrimStart('/') })
+    $withBackslash = @($zip.Entries | Where-Object { $_.FullName.Contains('\') })
+    if ($withBackslash.Count -gt 0) {
+      throw "Zip sanity failed: entry names must use forward slashes: $($withBackslash[0].FullName)"
+    }
+    $norm = @($zip.Entries | ForEach-Object { $_.FullName.TrimStart('/') })
     $bat = "$FolderName/Bastion-Hardening.bat"
     $ps1 = "$FolderName/Bastion-Hardening.ps1"
     $elev = "$FolderName/tools-elevate-self.ps1"

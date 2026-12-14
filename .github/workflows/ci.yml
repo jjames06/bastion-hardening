@@ -1,0 +1,80 @@
+# CODEMAP FILE: .github/workflows/ci.yml
+# Product: Bastion Hardening Framework - selective Windows 10/11 hardening
+# Role: Release-safety CI. Fails any change that would ship a Bastion that refuses to start
+#       or a zip that does not match the program.
+# Checks: MANIFEST vs checked-out files; MANIFEST vs a GitHub "Download ZIP" equivalent
+#         (git archive); smoke load on Windows PowerShell 5.1 and PowerShell 7; the real
+#         release packer (staged integrity + smoke load + forward-slash zip entries).
+# Safety: Smoke load only dot-sources modules and probes commands. Nothing in this workflow
+#         runs Apply, Dry Run or any hardening step. GitHub-hosted runners are disposable.
+# Map: docs/CODEMAP.md - read that file first for the run/load graph.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release-safety:
+    name: Integrity, smoke load and pack
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: MANIFEST matches checked-out sources
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tools\Test-BastionManifest.ps1 -SrcDir (Join-Path $PWD 'src')
+
+      - name: MANIFEST matches a GitHub "Download ZIP" (git archive)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'source-zip'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          # core.autocrlf=false mirrors GitHub's archive service: only .gitattributes decides line endings.
+          git -c core.autocrlf=false archive --format=zip -o (Join-Path $out 'source.zip') HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
+          Expand-Archive -Path (Join-Path $out 'source.zip') -DestinationPath (Join-Path $out 'x')
+          & .\tools\Test-BastionManifest.ps1 -SrcDir (Join-Path $out 'x\src')
+
+      - name: Smoke load (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $out = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\Bastion-Hardening.ps1 -BastionSmokeLoadOnly 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($out -match 'Bastion smoke load OK v')) { throw "Smoke load failed on 5.1 (exit $code)" }
+
+      - name: Smoke load (PowerShell 7)
+        shell: pwsh
+        run: |
+          $out = & pwsh -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./Bastion-Hardening.ps1 -BastionSmokeLoadOnly 2>&1
+          $code = $LASTEXITCODE
+          $out | ForEach-Object { Write-Host $_ }
+          if ($code -ne 0 -or -not ($out -match 'Bastion smoke load OK v')) { throw "Smoke load failed on 7 (exit $code)" }
+
+      - name: Pack release zip with the real packer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          # -SkipManifestRegen: CI must prove the COMMITTED MANIFEST is correct, not regenerate it.
+          & .\tools\pack-release.ps1 -OutputDir $dist -SkipManifestRegen
+          $zip = Get-ChildItem -Path $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
+          if (-not $zip) { throw "No zip produced" }
+          Write-Host ("Built {0} ({1:N1} KB) SHA256 {2}" -f $zip.Name, ($zip.Length / 1KB), (Get-FileHash $zip.FullName -Algorithm SHA256).Hash)

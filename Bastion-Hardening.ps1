@@ -1,15 +1,15 @@
 #Requires -Version 5.1
 # CODEMAP FILE: Bastion-Hardening.ps1
-# Product: Bastion Hardening Framework v16.0 — selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
 # Role: Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load).
 # Called by: Bastion-Hardening.bat. Direct .ps1 double-click often dies on Restricted policy.
 # Calls: Every src\Bastion.*.ps1 via $script:BastionSourceModules. Verifies src\MANIFEST.sha256.
 # Invariants: Never encrypt modules. MANIFEST is integrity, not encryption. DPAPI is undo data only. -BastionSmokeLoadOnly for pack tests.
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
-# Map: docs/CODEMAP.md — read that file first for the run/load graph.
+# Map: docs/CODEMAP.md - read that file first for the run/load graph.
 <#
 .SYNOPSIS
-    Bastion Hardening Framework v16.0 FINAL
+    Bastion Hardening Framework v16.0.1 FINAL
 
 .DESCRIPTION
     Selective Windows hardening for a personal or small-team workstation.
@@ -40,7 +40,7 @@
     Used by packaging smoke tests; skips menus and data-store full UI path after load.
 
 .NOTES
-    Version 16.0 FINAL. System Restore is the strongest rollback. Run elevated.
+    Version 16.0.1 FINAL. System Restore is the strongest rollback. Run elevated.
     Save as UTF-8 (ASCII subset preferred). Licensed under GNU GPLv3 - see LICENSE
     and NOTICE in the project root.
 
@@ -62,6 +62,7 @@
     v15.9.9: Folded into 16.0 (never shipped as a public zip).
     v16.0: Known CVE checks category (main menu C, Recovery hub 7, optional Apply section). Defender update health (BigDiskBuster compensating control). Catalog detects Windows 10/11 issues Bastion can scan and, where a reliable non-exploit fix exists, remediate after confirm.
     v16.0 patch: FIREWALL-LAN; SMBDirect; Office Click-to-Run reminder; SMBv3 DisableCompression; RDP NLA; finish-it-yourself banners; CVE undo DPAPI wrap (no plaintext fallback); Bastion-folder directory ACL; scan cache for Defender/SMB1/firewall; faster Office detect (no full Uninstall hive walk). Product version stays 16.0.
+    v16.0.1: Links open only after full https address validation (System.Uri parse). Source downloads from GitHub (git clone or Download ZIP) now pass the MANIFEST integrity check (.gitattributes pins CRLF). Release zip uses standard forward-slash entry names. From 16.0.1 on, every shipped change gets a new version number.
 #>
 param(
     [switch]$BastionSmokeLoadOnly
