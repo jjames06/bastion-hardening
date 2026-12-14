@@ -208,8 +208,18 @@ try {
   # writes backslashes, which non-Windows extractors turn into literal file names.
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
-  $stageFull = (Resolve-Path -LiteralPath $StageRoot).ProviderPath.TrimEnd('\') + '\'
-  $files = Get-ChildItem -LiteralPath $StageDir -Recurse -File | Sort-Object FullName
+  # Enumerate with the same root string we strip, so the prefix always matches.
+  # (Get-ChildItem returns long paths while %TEMP% can be an 8.3 short path such
+  # as C:\Users\RUNNER~1\..., which made entry names start with stray characters.)
+  $stageFull = $StageRoot.TrimEnd('\') + '\'
+  $files = [System.IO.Directory]::GetFiles($StageDir, '*', [System.IO.SearchOption]::AllDirectories) |
+    Sort-Object |
+    ForEach-Object { [PSCustomObject]@{ FullName = $_ } }
+  foreach ($f in $files) {
+    if (-not $f.FullName.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) {
+      throw "Staged file outside the stage root: $($f.FullName)"
+    }
+  }
   $fs = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::CreateNew)
   try {
     $archive = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
