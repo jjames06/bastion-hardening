@@ -78,3 +78,69 @@ jobs:
           $zip = Get-ChildItem -Path $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
           if (-not $zip) { throw "No zip produced" }
           Write-Host ("Built {0} ({1:N1} KB) SHA256 {2}" -f $zip.Name, ($zip.Length / 1KB), (Get-FileHash $zip.FullName -Algorithm SHA256).Hash)
+
+  pester:
+    name: Pester (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # powershell = Windows PowerShell 5.1, pwsh = PowerShell 7. Bastion supports both.
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Pester 6.3.0 (pinned)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          Install-Module -Name Pester -RequiredVersion 6.3.0 -Repository PSGallery -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+          Import-Module Pester -RequiredVersion 6.3.0
+          Write-Host ("Pester {0} on PowerShell {1}" -f (Get-Module Pester).Version, $PSVersionTable.PSVersion)
+
+      - name: Run all tests (pure + System)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module Pester -RequiredVersion 6.3.0
+          $results = Join-Path $env:RUNNER_TEMP 'pester-${{ matrix.shell }}.xml'
+          & .\tests\Invoke-BastionTests.ps1 -ResultPath $results
+          if ($LASTEXITCODE -ne 0) { throw "Pester failed (exit $LASTEXITCODE)" }
+
+      - name: Upload test results (NUnit XML)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pester-results-${{ matrix.shell }}
+          path: ${{ runner.temp }}/pester-${{ matrix.shell }}.xml
+          if-no-files-found: error
+          retention-days: 14
+
+  lint:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install PSScriptAnalyzer 1.25.0 (pinned)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
+
+      - name: Lint (fail on any Error, report Warning baseline)
+        shell: pwsh
+        run: |
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
+          & ./tools/Invoke-BastionLint.ps1
+          if ($LASTEXITCODE -ne 0) { throw "PSScriptAnalyzer found Error-level issues" }

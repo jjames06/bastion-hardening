@@ -1,0 +1,72 @@
+# Testing Bastion
+
+Bastion changes firewall rules, services, DNS, the registry, Defender and scheduled tasks. The test suite is built so that running it can never do any of that, on your own PC or anywhere else.
+
+## Quick start (safe on your own PC)
+
+From the repository root, in Windows PowerShell 5.1 or PowerShell 7:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-BastionTests.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File tests/Invoke-BastionTests.ps1
+```
+
+Or call Pester yourself:
+
+```powershell
+Invoke-Pester -Path tests -ExcludeTagFilter System -Output Detailed
+```
+
+Needs Pester 5.5 or later (CI pins **6.3.0**: `Install-Module Pester -RequiredVersion 6.3.0 -Scope CurrentUser -SkipPublisherCheck`). The built-in Pester 3.4 that ships with Windows is too old.
+
+On a normal PC the runner runs the **pure** tests only. Lint:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
+```
+
+## What runs where
+
+| Tests | Tag | Your PC | CI (GitHub Actions) |
+|-------|-----|---------|---------------------|
+| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config` | none (pure) | Yes | Yes, on 5.1 and 7 |
+| `System.DryRun`, `System.Apply`, `System.Undo` | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
+
+Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
+
+System tests run the real Dry Run, Apply and Recovery Undo code. Every write is mocked, but they still drive the same functions that harden Windows, so they only run where a mistake cannot hurt anyone: a disposable GitHub-hosted runner. They run when `GITHUB_ACTIONS` is `true` or when you deliberately set `BASTION_TESTS_ALLOW_SYSTEM=1` on a throwaway virtual machine. Never set that variable on a PC you care about. The test code never sets it.
+
+## The safety net (deny by default)
+
+Every test file's `BeforeAll` loads the modules exactly as `Bastion-Hardening.ps1` does (same order, read from the bootstrap with the parser, dot-sourced at script scope, without running the bootstrap) and then calls `Install-BastionTestSafetyNet` from `tests/Bastion.TestHelpers.ps1` before any Bastion function runs.
+
+- **Always throws:** every system-changing command Bastion uses, and a few it could use: services (`Set-Service`, `Start-Service`, `Stop-Service`, ...), registry values (`Set-ItemProperty`, `New-ItemProperty`, `Remove-ItemProperty`, ...), firewall (`Set-NetFirewallRule`, `Set-NetFirewallProfile`, `New-NetFirewallRule`, ...), DNS and DoH, network adapters, `Invoke-CimMethod`, `Invoke-WebRequest`, Defender (`Set-MpPreference`, `Add-MpPreference`, `Update-MpSignature`), `Set-ProcessMitigation`, optional features, Appx removal, scheduled tasks, `Checkpoint-Computer`, `Start-Process`, `Stop-Process`, `Restart-Computer`, the event log, and the native tools `reg.exe`, `netsh.exe`, `bcdedit.exe`, `winget.exe`, `schtasks.exe`, `powercfg.exe`, `dism.exe` (when present). The full list is in `tests/Bastion.TestHelpers.ps1`.
+- **TestDrive only:** `New-Item`, `Remove-Item`, `Set-Content`, `Add-Content`, `Out-File`, `Copy-Item`, `Move-Item`, `Rename-Item` run for real only when every path is inside Pester's `$TestDrive`. Registry paths, `C:\Temp\Bastion`, ProgramData and relative paths throw.
+- **Never applied:** `Set-Acl` is a recorded no-op inside `$TestDrive` and throws anywhere else.
+- **Data directory:** `Set-BastionTestDataDirectory` binds the log, config, undo and session files under `$TestDrive\Bastion`. The tests never call `Resolve-BastionLogDirectory`, which probes real folders.
+
+A test that expects a write re-mocks that one command as a recorder (for example `Mock Set-Service { }`) and asserts the exact values it received. `Assert-BastionNoSystemChange` then checks that every other command in the net was called zero times, including calls Bastion caught and swallowed.
+
+`tests/SafetyNet.Tests.ps1` parses every file in `src` and fails if a command is in none of the lists (deny net, TestDrive-only, or reviewed read-only), if a static .NET call has not been reviewed (Pester cannot mock those), or if loading a module would run a command. New Bastion code therefore cannot reach Windows from a test without someone deciding how to handle it.
+
+## What the System tests prove
+
+- **Dry Run** with every section on, and with every section off: zero system-changing calls, a report line for each section, the summary counters, and no undo file.
+- **Apply gate:** with no restore point, Apply stops unless the user types YES; cancelling, a failed restore-point create, or restore points that cannot be checked all stop it too. With YES (or after a restore point is created) it proceeds and writes undo data.
+- **Undo round trip:** the real Apply records services, firewall groups, the DNS snapshot and the RDP host prior; the DNS and RDP values are DPAPI-protected (no plaintext on disk); the real Recovery Undo hands the **prior** values back to `Set-Service`, `Set-NetFirewallRule`, `Set-DnsClientServerAddress` and `Set-ItemProperty`.
+- **CVE undo:** `Bastion-CveUndo.json` holds only `ItemsProtected` (DPAPI), revert restores prior registry values and removes values that were absent, and a DPAPI failure never falls back to plaintext.
+
+## CI
+
+`.github/workflows/ci.yml`:
+
+- `release-safety`: MANIFEST, smoke load and the real packer (unchanged).
+- `pester`: all tests on `windows-latest`, once with `shell: powershell` (5.1) and once with `shell: pwsh` (7). NUnit XML results are uploaded as the `pester-results-powershell` and `pester-results-pwsh` artifacts.
+- `lint`: PSScriptAnalyzer 1.25.0 with `tools/PSScriptAnalyzerSettings.psd1`. Fails on any Error. Warnings are printed as a baseline by rule.
+
+## Adding a test
+
+1. Start the file with a `CODEMAP FILE:` header and the same `BeforeAll` lines as the existing files (helper, module load, `Install-BastionTestSafetyNet`, `Set-BastionTestDataDirectory`).
+2. If it runs Dry Run, Apply, Quick Harden, DNS apply or any Recovery path, even fully mocked, tag it `System` and gate it with `-Skip:(-not $script:AllowSystem)` from `BeforeDiscovery`, like `tests/System.*.Tests.ps1`.
+3. Re-mock only the writes you expect, assert their arguments, and finish with `Assert-BastionNoSystemChange -Except <those names>`.
+4. Never edit `src` to make a test pass. If you change `src` for a real fix, regenerate `src\MANIFEST.sha256` with `tools\New-BastionSourceManifest.ps1` and follow the release rules in `docs/ARCHITECTURE.md`.

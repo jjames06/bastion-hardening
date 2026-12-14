@@ -67,7 +67,21 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `tools/archive/Bastion-Hardening-v15.8.4-monolith.ps1` | Frozen pre-modular Bastion (v15.8.4) kept so reviewers can diff the split. Not shipped in the user zip. |
 | `tools/pack-release.ps1` | Build dist/bastion-hardening-v<ScriptVersion>.zip (forward-slash entries) with src, bat, licence, CHANGELOG, docs/wiki. Verifies the staged MANIFEST and smoke-loads the staged copy first. |
 | `tools/Test-BastionManifest.ps1` | Read-only check that src\MANIFEST.sha256 matches a src folder and lists every module. Used by CI and before a PR. |
-| `.github/workflows/ci.yml` | Release-safety CI: MANIFEST vs checkout and vs a git-archive (Download ZIP) copy, smoke load on 5.1 and 7, real packer run. Never runs Apply or Dry Run. |
+| `tools/Invoke-BastionLint.ps1` | PSScriptAnalyzer gate: fails on any Error, prints the Warning baseline by rule. Skips tools/archive. Used by CI job lint. |
+| `tools/PSScriptAnalyzerSettings.psd1` | Lint rules: Error + Warning severities; only PSAvoidUsingWriteHost excluded (interactive coloured console), with the reason in the file. |
+| `.github/workflows/ci.yml` | CI: release-safety (MANIFEST vs checkout and vs a git-archive copy, smoke load on 5.1 and 7, real packer run), pester (all tests on 5.1 and 7, NUnit XML artifacts), lint (PSScriptAnalyzer). Apply / Dry Run / Undo run only inside the mocked System tests on the disposable runner. |
+| `tests/Bastion.TestHelpers.ps1` | Shared Pester helpers: module paths in bootstrap order, the deny-by-default safety net, TestDrive data directory, System-test gate. Read docs/TESTING.md first. |
+| `tests/Invoke-BastionTests.ps1` | Runs the suite. Pure tests only unless GITHUB_ACTIONS=true or BASTION_TESTS_ALLOW_SYSTEM=1. Optional NUnit XML output. |
+| `tests/SafetyNet.Tests.ps1` | Pure. Proves the safety net covers every command and static .NET call in src, and that module load runs no command. |
+| `tests/Core.Tests.ps1` | Pure. https link validation (ConvertTo-BastionSafeHttpsUri, Open-UrlSafe) and Read-MenuChoice / Read-YesNo / Read-ConfirmYes. |
+| `tests/Validators.Tests.ps1` | Pure. Install-root paths, catalog-only winget IDs, interface GUID normalising. |
+| `tests/Manifest.Tests.ps1` | Pure. tools/Test-BastionManifest.ps1 and the bootstrap integrity check on copies of src (pass, mismatch, LF copy, unlisted, malformed, missing). |
+| `tests/Version.Tests.ps1` | Pure. ScriptVersion matches CHANGELOG, README, CODEMAP, SECURITY, every CODEMAP FILE header and the pack-release derivation. |
+| `tests/Config.Tests.ps1` | Pure. DPAPI Protect/Unprotect round trip and Bastion-Config.json save/load in TestDrive. |
+| `tests/System.DryRun.Tests.ps1` | System (CI only). Dry Run makes zero system-changing calls and prints its report. |
+| `tests/System.Apply.Tests.ps1` | System (CI only). Apply refuses without a restore point unless YES is typed. |
+| `tests/System.Undo.Tests.ps1` | System (CI only). Apply undo records (services, firewall, DNS, RDP) restored by Recovery Undo; CVE undo DPAPI-only. |
+| `docs/TESTING.md` | How to run tests safely, what is CI-only and why, how the safety net works. |
 | `.gitattributes` | Pins CRLF for scripts and src\ so every way of getting the source matches the MANIFEST. Do not remove. |
 | `CHANGELOG.md` | Customer-facing list of what changed in each published version. Ships in the zip. |
 | `tools/publish-wiki.ps1` | Sync docs/wiki to the GitHub wiki remote. |

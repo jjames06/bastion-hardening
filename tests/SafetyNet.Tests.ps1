@@ -1,0 +1,173 @@
+#Requires -Version 5.1
+# CODEMAP FILE: tests/SafetyNet.Tests.ps1
+# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Role: Proves the deny-by-default safety net covers every command src\ uses, so new Bastion code
+#       cannot reach Windows from a test without a deliberate re-mock.
+# Called by: Invoke-Pester (pure: safe on any PC, no System tag).
+# Calls: The PowerShell parser over src\ (no execution), Pester Mock via the helper.
+# Invariants: Never invokes a real system-changing command. Probes use names that cannot exist.
+# Map: docs/TESTING.md.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+    $script:BastionRoot = $script:BastionRepoRoot
+    foreach ($modulePath in (Get-BastionSourceModulePaths)) { . $modulePath }
+    Install-BastionTestSafetyNet -SandboxRoot $TestDrive
+    Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+
+    $script:SrcAsts = @{}
+    foreach ($f in Get-ChildItem -LiteralPath $script:BastionSrcDir -Filter "*.ps1") {
+        $tokens = $null
+        $errors = $null
+        $script:SrcAsts[$f.Name] = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+    }
+    $script:SrcFunctionNames = @{}
+    foreach ($ast in $script:SrcAsts.Values) {
+        foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+            $script:SrcFunctionNames[$fn.Name] = $true
+        }
+    }
+}
+
+AfterAll {
+    Remove-BastionTestSafetyNetStubs
+}
+
+Describe "Module load mirrors the bootstrap" {
+    It "uses the bootstrap's module order with Init first and Menus last" {
+        $order = @(Get-BastionBootstrapModuleOrder)
+        $order[0] | Should -Be "Bastion.Init.ps1"
+        $order[-1] | Should -Be "Bastion.Menus.ps1"
+        $order.Count | Should -Be @(Get-ChildItem -LiteralPath $script:BastionSrcDir -Filter "Bastion.*.ps1").Count
+    }
+
+    It "defines every command the bootstrap requires after load" {
+        $tokens = $null
+        $errors = $null
+        $boot = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:BastionRepoRoot "Bastion-Hardening.ps1"), [ref]$tokens, [ref]$errors)
+        $assign = $boot.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:BastionRequiredCommands' }, $true) | Select-Object -First 1
+        $required = @($assign.Right.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object { $_.Value })
+        $required.Count | Should -BeGreaterThan 5
+        foreach ($name in $required) {
+            Get-Command -Name $name -CommandType Function -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty -Because "$name must survive script-scope load"
+        }
+    }
+
+    It "binds every data path under TestDrive" {
+        foreach ($p in @($script:logFile, $script:undoFile, $script:cveUndoFile, $script:configFile, $script:sessionFile)) {
+            Test-BastionPathInSandbox -Path $p | Should -BeTrue -Because "$p must be inside TestDrive"
+        }
+        $script:Config.LogDirectory | Should -BeLike "$TestDrive*"
+    }
+}
+
+Describe "Safety net covers every command in src" {
+    It "classifies every external command src uses (deny net, sandboxed, or reviewed read-only)" {
+        $known = @{}
+        foreach ($n in $script:BastionDenyNetCommands + $script:BastionDenyNetNativeCommands + $script:BastionSandboxedFileCommands + $script:BastionNoOpInSandboxCommands + $script:BastionReviewedReadOnlyCommands) {
+            $known[$n] = $true
+        }
+        $unclassified = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $script:SrcAsts.GetEnumerator()) {
+            foreach ($cmd in $entry.Value.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $name = $cmd.GetCommandName()
+                if (-not $name) {
+                    $text = $cmd.CommandElements[0].Extent.Text
+                    if ($script:BastionReviewedDynamicInvocations -notcontains $text) {
+                        [void]$unclassified.Add(("{0}:{1} dynamic invocation {2}" -f $entry.Key, $cmd.Extent.StartLineNumber, $text))
+                    }
+                    continue
+                }
+                if ($script:SrcFunctionNames.ContainsKey($name)) { continue }
+                if (-not $known.ContainsKey($name)) {
+                    [void]$unclassified.Add(("{0}:{1} {2}" -f $entry.Key, $cmd.Extent.StartLineNumber, $name))
+                }
+            }
+        }
+        $unclassified | Should -BeNullOrEmpty -Because "add each new command to the safety net (if it changes Windows) or to the reviewed read-only list in tests/Bastion.TestHelpers.ps1"
+    }
+
+    It "has reviewed every static .NET call in src" {
+        $unreviewed = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $script:SrcAsts.GetEnumerator()) {
+            $calls = $entry.Value.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Static }, $true)
+            foreach ($call in $calls) {
+                $key = "{0}::{1}" -f $call.Expression.Extent.Text, $call.Member.Extent.Text
+                if (-not $script:BastionReviewedStaticCalls.ContainsKey($key)) {
+                    [void]$unreviewed.Add(("{0}:{1} {2}" -f $entry.Key, $call.Extent.StartLineNumber, $key))
+                }
+            }
+        }
+        $unreviewed | Should -BeNullOrEmpty -Because "a Pester mock cannot intercept a static .NET call; review it and add it to BastionReviewedStaticCalls"
+    }
+
+    It "does not run any command when the modules are dot-sourced (definitions and assignments only)" {
+        $offenders = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $script:SrcAsts.GetEnumerator()) {
+            foreach ($st in $entry.Value.EndBlock.Statements) {
+                if ($st -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
+                $cmds = @($st.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
+                        Where-Object { $_.GetCommandName() -ne "Get-Date" })
+                if ($cmds.Count -gt 0) {
+                    [void]$offenders.Add(("{0}:{1} {2}" -f $entry.Key, $st.Extent.StartLineNumber, (($cmds | ForEach-Object { $_.GetCommandName() }) -join ",")))
+                }
+            }
+        }
+        $offenders | Should -BeNullOrEmpty -Because "loading Bastion for tests must never touch Windows"
+    }
+
+    It "resolves every safety-net command to a Pester mock in this scope" {
+        foreach ($name in (Get-BastionSafetyNetCommandNames)) {
+            $resolved = Get-Command -Name $name -ErrorAction Stop | Select-Object -First 1
+            $resolved.CommandType | Should -BeIn @("Alias", "Function") -Because "$name must be shadowed by the safety net, not the real command"
+        }
+    }
+
+    It "throws on a deny-net call (probe targets that cannot exist)" {
+        $probe = "BastionTestNoSuchService_{0}" -f ([guid]::NewGuid().ToString("N"))
+        { Set-Service -Name $probe -StartupType Manual } | Should -Throw "*BASTION TEST SAFETY NET*"
+        { Stop-Service -Name $probe } | Should -Throw "*BASTION TEST SAFETY NET*"
+        { Set-ItemProperty -Path ("HKCU:\Software\{0}" -f $probe) -Name x -Value 1 } | Should -Throw "*BASTION TEST SAFETY NET*"
+        { Start-Process -FilePath ("{0}.exe" -f $probe) } | Should -Throw "*BASTION TEST SAFETY NET*"
+    }
+}
+
+Describe "Sandbox path checks" {
+    It "accepts paths inside TestDrive" {
+        Test-BastionPathInSandbox -Path (Join-Path $TestDrive "a\b.json") | Should -BeTrue
+        Test-BastionPathInSandbox -Path ("Microsoft.PowerShell.Core\FileSystem::" + (Join-Path $TestDrive "x")) | Should -BeTrue
+    }
+
+    It "refuses registry, other drives, relative, UNC and traversal paths" {
+        foreach ($p in @(
+                "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
+                "HKCU:\Software\Microsoft",
+                "Registry::HKEY_CLASSES_ROOT\ms-msdt",
+                "C:\Temp\Bastion\Bastion-Config.json",
+                "C:\Windows\System32\drivers\etc\hosts",
+                "relative\file.txt",
+                "\\server\share\x",
+                (Join-Path $TestDrive "..\escape.txt"),
+                "",
+                $null
+            )) {
+            Test-BastionPathInSandbox -Path $p | Should -BeFalse -Because "'$p' is outside TestDrive"
+        }
+    }
+
+    It "fails closed when no path parameter is bound" {
+        Test-BastionBoundPathsInSandbox -BoundParameters @{ Value = "x" } | Should -BeFalse
+        Test-BastionBoundPathsInSandbox -BoundParameters @{ Path = (Join-Path $TestDrive "ok"); Name = "..\..\escape" } | Should -BeFalse
+    }
+
+    It "lets real file writes happen inside TestDrive only" {
+        $inside = Join-Path $TestDrive "probe.txt"
+        Set-Content -LiteralPath $inside -Value "ok"
+        Get-Content -LiteralPath $inside | Should -Be "ok"
+        Remove-Item -LiteralPath $inside
+        Test-Path -LiteralPath $inside | Should -BeFalse
+        # Parent folder cannot exist, so even a missed mock could not create the file.
+        $outside = "C:\Temp\Bastion\{0}\never\probe.txt" -f ([guid]::NewGuid().ToString("N"))
+        { Set-Content -LiteralPath $outside -Value "x" } | Should -Throw "*BASTION TEST SAFETY NET*"
+    }
+}

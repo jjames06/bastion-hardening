@@ -1,4 +1,4 @@
-﻿# Bastion Hardening Framework
+# Bastion Hardening Framework
 
 **Selective - State-aware - Safety-first Windows hardening for a personal workstation**
 
@@ -525,6 +525,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-release.ps1
 # Regenerates src\MANIFEST.sha256, verifies the staged copy, smoke-loads it,
 # then writes dist\bastion-hardening-v16.0.1.zip (forward-slash zip entries)
 # Upload that file as the GitHub Release asset (name must match bastion-hardening-v*.zip)
+```
+
+Before packing, run the tests and lint (safe on your own PC; see [docs/TESTING.md](docs/TESTING.md) for what only runs on CI):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-BastionTests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 ```
 
 Release rules: bump `ScriptVersion`, add a `CHANGELOG.md` entry, then pack. **Never replace the zip of a version that is already published**; any change, however small, ships as a new version number with its own changelog entry.
