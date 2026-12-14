@@ -1440,12 +1440,44 @@ function Test-BastionApplyUndoReady {
     .SYNOPSIS
       Before Apply asks for YES: make sure its undo record can be saved.
     .DESCRIPTION
-      WHAT: Missing or readable record -> Ok. Unreadable record -> move it aside (kept for
+      WHAT: Missing or readable record -> Ok (a 16.0.1-or-earlier record that looks already
+            undone is set aside first). Unreadable record -> move it aside (kept for
             support) -> Ok with a message. If it cannot be moved -> not Ok: Apply must stop
             before it changes anything, because Undo could not reverse it.
       RETURN: @{ Ok = [bool]; Message = [string] or $null }.
     #>
     $st = Get-BastionJsonFileState -Path $script:undoFile
+    if ($st.State -eq "Ok") {
+        # 16.0.1 and earlier never retired the record after Undo. When none of the services it
+        # lists is turned off now, that Undo most likely ran: set the record aside so this Apply
+        # does not merge under settings the owner may have changed since (same reason as
+        # Complete-BastionUndoRecord). A record without services cannot be judged and is kept.
+        $old = $st.Data
+        $acct = ""
+        try { $acct = [string]$old.ApplyAccount } catch {}
+        if ([string]::IsNullOrWhiteSpace($acct)) {
+            $present = 0
+            $off = 0
+            foreach ($e in @($old.DisabledServices)) {
+                if ($null -eq $e -or -not $e.Name) { continue }
+                $svc = Get-ServiceState ([string]$e.Name)
+                if (-not $svc) { continue }
+                $present++
+                if ([string]$svc.StartType -eq "Disabled") { $off++ }
+            }
+            if ($present -gt 0 -and $off -eq 0) {
+                try {
+                    $dest = Get-BastionRetiredRecordPath -Path $script:undoFile
+                    Move-Item -LiteralPath $script:undoFile -Destination $dest -ErrorAction Stop
+                    Set-BastionSensitiveFileAcl -Path $dest
+                    return @{ Ok = $true; Message = ("Bastion found an undo record from version {0} whose changes look already undone (none of the services it lists is turned off now). It was set aside as {1}, and this Apply starts a new record." -f [string]$old.ScriptVersion, (Split-Path -Leaf $dest)) }
+                } catch {
+                    return @{ Ok = $false; Message = ("Apply did not start. Nothing was changed. Bastion's undo record from version {0} ({1}) looks already undone, but it could not be set aside ({2}). Move that file out of the folder (for example to your Desktop), then run Apply again." -f [string]$old.ScriptVersion, $script:undoFile, $_.Exception.Message) }
+                }
+            }
+        }
+        return @{ Ok = $true; Message = $null }
+    }
     if ($st.State -ne "Unreadable") { return @{ Ok = $true; Message = $null } }
     $aside = Backup-BastionUnreadableFile -Path $script:undoFile
     if ($aside) {
