@@ -392,11 +392,30 @@ try {
     }
     Test-BastionCommandsPresent | Out-Null
 } catch {
+    # Customer-facing message: say that nothing changed, why Bastion stopped, and exactly how
+    # to fix it. Technical detail stays below for support. Nothing has run yet at this point:
+    # modules are not loaded, so no setting on the PC can have been changed.
+    $bastionLoadDetail = $_.Exception.Message
+    $bastionIntegrityFailed = $bastionLoadDetail -like "Bastion source integrity check failed*"
     Write-Host ""
-    Write-Host "  FATAL: Cannot load Bastion modules." -ForegroundColor Red
-    Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-    Write-Host "  Expected layout: Bastion-Hardening.ps1 + src\Bastion.*.ps1 + src\MANIFEST.sha256" -ForegroundColor DarkGray
-    Write-Host ("  BastionRoot: {0}" -f $script:BastionRoot) -ForegroundColor DarkGray
+    Write-Host "  Bastion stopped before changing any settings on your PC." -ForegroundColor Red
+    if ($bastionIntegrityFailed) {
+        Write-Host "  Some Bastion files do not match the official release, so Bastion will not run them." -ForegroundColor Yellow
+    } else {
+        Write-Host "  Bastion could not find or load all of its own files." -ForegroundColor Yellow
+    }
+    Write-Host ""
+    Write-Host "  To fix this:" -ForegroundColor White
+    Write-Host "    1. Download Bastion again from https://www.operationlockedin.com/bastion" -ForegroundColor White
+    Write-Host "       (or https://github.com/jjames06/bastion-hardening/releases)." -ForegroundColor White
+    Write-Host "    2. Extract the whole zip into a new, empty folder." -ForegroundColor White
+    Write-Host "    3. Start Bastion-Hardening.bat from that folder." -ForegroundColor White
+    Write-Host ""
+    Write-Host "  Details for support:" -ForegroundColor DarkGray
+    foreach ($bastionDetailLine in ($bastionLoadDetail -split "`r?`n")) {
+        Write-Host ("    {0}" -f $bastionDetailLine) -ForegroundColor DarkGray
+    }
+    Write-Host ("    Folder: {0}" -f $script:BastionRoot) -ForegroundColor DarkGray
     Write-Host ""
     Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
 }
