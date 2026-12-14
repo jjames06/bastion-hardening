@@ -195,9 +195,21 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
         # WDigest UseLogonCredential was 1 before; Point and Print values were absent.
         Mock Get-ItemProperty { [PSCustomObject]@{ UseLogonCredential = 1 } } -ParameterFilter { $LiteralPath -eq $script:WdKey }
-        Mock Get-ItemProperty { $null } -ParameterFilter { $LiteralPath -eq $script:PpKey }
-        Mock New-ItemProperty { } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
-        Mock Remove-ItemProperty { } -ParameterFilter { $LiteralPath -eq $script:PpKey }
+        # Point and Print values a fix writes exist afterwards (the revert removes only values
+        # that are there, review 2 nit), so the fake key keeps what was written.
+        $script:PpValues = @{}
+        Mock Get-ItemProperty {
+            if ($Name) {
+                $n = [string]@($Name)[0]
+                if ($script:PpValues.ContainsKey($n)) { return [PSCustomObject]@{ $n = $script:PpValues[$n] } }
+                return $null
+            }
+            if ($script:PpValues.Count -gt 0) { return [PSCustomObject]$script:PpValues }
+            return $null
+        } -ParameterFilter { $LiteralPath -eq $script:PpKey }
+        Mock New-ItemProperty { } -ParameterFilter { $LiteralPath -eq $script:WdKey }
+        Mock New-ItemProperty { $script:PpValues[[string]$Name] = $Value } -ParameterFilter { $LiteralPath -eq $script:PpKey }
+        Mock Remove-ItemProperty { [void]$script:PpValues.Remove([string]@($Name)[0]) } -ParameterFilter { $LiteralPath -eq $script:PpKey }
 
         $script:Catalog = @(Get-BastionCveCatalog)
         $script:Entries = @($script:Catalog | Where-Object { $_.Id -in @("WDIGEST", "PRINTNIGHTMARE") })
