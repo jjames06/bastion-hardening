@@ -476,7 +476,7 @@ function Get-BastionLegacySourceDir {
     return $best
 }
 
-function Get-BastionLegacyUntrustedDirs {
+function Get-BastionLegacyUntrustedFolderList {
     <#
     .SYNOPSIS
       Older Bastion folders (C:\Temp\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion) that hold
@@ -534,7 +534,7 @@ function Import-BastionLegacyTempState {
             connections by default, whatever a record says (16.0.2 review 4: every profile ends
             on, inbound ends blocked; Get-BastionFirewallProfileUndoPlan). It does not ask.
       REVIEW 5: an older folder whose files all fail the check is not used, and the customer is
-            told once, with what to do (Get-BastionLegacyUntrustedDirs).
+            told once, with what to do (Get-BastionLegacyUntrustedFolderList).
       RETURN: [string[]] names copied (may be empty). Never throws.
     #>
     $dataDir = [string]$script:Config.LogDirectory
@@ -582,7 +582,7 @@ function Import-BastionLegacyTempState {
     }
     # Review 5: an older folder whose files all failed the trust check is said out loud, once.
     $untrusted = @()
-    try { $untrusted = @(Get-BastionLegacyUntrustedDirs -Chosen $legacyDir) } catch { $untrusted = @() }
+    try { $untrusted = @(Get-BastionLegacyUntrustedFolderList -Chosen $legacyDir) } catch { $untrusted = @() }
     if (-not $seen -and $untrusted.Count -eq 0) { return @() }
     foreach ($u in $untrusted) {
         Write-Status ("Bastion found files from an older version in {0} but did not use them, because another Windows account could have changed them: {1}. They were left where they were. Your saved choices start from Bastion's defaults (check main menu 4). Undo cannot reverse an Apply made by that older version: to go back to how this PC was before it, use Windows System Restore; or run Apply again (main menu 8), so Bastion makes a new undo record it can trust." -f $u.Dir, ($u.Files -join "; ")) "Warn"

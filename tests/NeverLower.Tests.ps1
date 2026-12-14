@@ -149,7 +149,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
                 "Broken"                   = "not a rule"
             }
         }
-        $s = Get-BastionFirewallShippedOnInboundRules
+        $s = Get-BastionFirewallShippedOnInboundRuleSet
         $s.Ok | Should -BeTrue
         @($s.Names) | Should -Be @("NETDIS-DAS-In-UDP-Active")
         $s.Names.Contains("netdis-das-in-udp-active") | Should -BeTrue -Because "rule names are matched ignoring letter case"
@@ -157,12 +157,12 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
 
     It "fails safe when Windows' default list cannot be read or is empty (Ok false, a reason, no names)" {
         Mock Get-BastionFirewallDefaultRuleText { throw "Requested registry access is not allowed." }
-        $s = Get-BastionFirewallShippedOnInboundRules
+        $s = Get-BastionFirewallShippedOnInboundRuleSet
         $s.Ok | Should -BeFalse
         $s.Reason | Should -Match "registry access"
         $s.Names.Count | Should -Be 0
         Mock Get-BastionFirewallDefaultRuleText { @{} }
-        $s = Get-BastionFirewallShippedOnInboundRules
+        $s = Get-BastionFirewallShippedOnInboundRuleSet
         $s.Ok | Should -BeFalse
         $s.Reason | Should -Match "no default rules"
     }
@@ -173,7 +173,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
         $rules = @($script:CleanRules[$G])
         $script:TestShippedRules = $rules
         Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
-        $shipped = Get-BastionFirewallShippedOnInboundRules
+        $shipped = Get-BastionFirewallShippedOnInboundRuleSet
         $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped $shipped
         @($plan.Enable).Count | Should -Be $N
         $want = @($rules | Where-Object { $_.DefaultEnabled -eq "True" } | ForEach-Object Name | Sort-Object)
@@ -186,7 +186,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
         $rules = @($script:CleanRules["Network Discovery"])
         $script:TestShippedRules = $rules
         Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
-        $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped (Get-BastionFirewallShippedOnInboundRules)
+        $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped (Get-BastionFirewallShippedOnInboundRuleSet)
         @($plan.Enable | Where-Object { $_.Name -in @("NETDIS-LLMNR-In-UDP", "NETDIS-NB_Name-In-UDP", "NETDIS-SSDPSrv-In-UDP", "NETDIS-UPnPHost-In-TCP") }).Count | Should -Be 0
     }
 
@@ -201,7 +201,7 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
     It "on this PC (read only): Windows' own default list matches the clean defaults review 5 recorded" {
         # Windows client only: the clean defaults were recorded on Windows 11; CI runs on Windows Server.
         if ([int](Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -ne 1) { Set-ItResult -Skipped -Because "not Windows client (the recorded defaults are Windows client defaults)"; return }
-        $s = Get-BastionFirewallShippedOnInboundRules
+        $s = Get-BastionFirewallShippedOnInboundRuleSet
         if (-not $s.Ok) { Set-ItResult -Skipped -Because ("this PC has no readable default firewall list: {0}" -f $s.Reason); return }
         $nd = @(Get-NetFirewallRule -DisplayGroup "Network Discovery" -ErrorAction SilentlyContinue)
         if ($nd.Count -eq 0) { Set-ItResult -Skipped -Because "this PC has no Network Discovery rules"; return }

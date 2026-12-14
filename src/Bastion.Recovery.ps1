@@ -113,7 +113,7 @@ function Get-BastionFirewallDefaultRuleText {
     return $map
 }
 
-function Get-BastionFirewallShippedOnInboundRules {
+function Get-BastionFirewallShippedOnInboundRuleSet {
     <#
     .SYNOPSIS
       The Names of the inbound firewall rules Windows turns on by default.
@@ -148,7 +148,7 @@ function Get-BastionLegacyFirewallGroupUndoPlan {
     .SYNOPSIS
       Which inbound rules of a group Undo turns on when the record names only the group. Pure.
     .DESCRIPTION
-      Only rules whose Name is in Windows' default-on list (Get-BastionFirewallShippedOnInboundRules),
+      Only rules whose Name is in Windows' default-on list (Get-BastionFirewallShippedOnInboundRuleSet),
       never more. When that list could not be read: none, with the reason.
       RETURN: @{ Enable = [object[]]; LeftOff = [int]; Reason = [string] or $null }.
     #>
@@ -630,7 +630,7 @@ function Invoke-UndoHardening {
                 if ($inbound.Count -eq 0) {
                     [void]$notes.Add(("Firewall group '{0}': Windows has no inbound rules in this group now, so there was nothing to turn back on." -f $g))
                 }
-                if ($null -eq $shippedOn) { $shippedOn = Get-BastionFirewallShippedOnInboundRules }
+                if ($null -eq $shippedOn) { $shippedOn = Get-BastionFirewallShippedOnInboundRuleSet }
                 $legacyPlan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $inbound -Shipped $shippedOn
                 if ($inbound.Count -gt 0 -and $legacyPlan.Reason) {
                     Write-Log ("Undo: firewall defaults list not read ({0}); group {1} left as it is" -f $legacyPlan.Reason, $g) -Level Warning -NoConsole
