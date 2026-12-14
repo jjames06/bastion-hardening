@@ -616,10 +616,9 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
     In Bastion use menu C to run the WDigest fix, then Recovery (main menu 9) > 7 to revert the
     CVE fixes. Expected: a line that should look like "Kept secure: WDigest sign-in caching was
-    on before; it keeps Windows passwords readable in memory. Bastion left it off (not set, the
-    Windows default)." Check:
+    on before; it keeps Windows passwords readable in memory. Bastion kept it off (0)." Check:
     `Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest -Name UseLogonCredential -ErrorAction SilentlyContinue`
-    shows nothing (the value is not set). If it shows `1`, record a FAIL.
+    shows `UseLogonCredential : 0`. If it shows `1`, record a FAIL.
 
 ## Recording results
 

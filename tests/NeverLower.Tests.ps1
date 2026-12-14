@@ -231,7 +231,8 @@ Describe "CVE revert: risky values are never put back (review 4, H1a)" {
     It "<Label>: recorded <Prior> is kept secure (<Action> <Value>)" -ForEach @(
         @{ Label = "AlwaysInstallElevated HKLM"; P = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer"; N = "AlwaysInstallElevated"; Prior = 1; Action = "Remove"; Value = $null }
         @{ Label = "AlwaysInstallElevated HKCU"; P = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer"; N = "AlwaysInstallElevated"; Prior = 1; Action = "Remove"; Value = $null }
-        @{ Label = "WDigest"; P = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; N = "UseLogonCredential"; Prior = 1; Action = "Remove"; Value = $null }
+        @{ Label = "WDigest on"; P = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; N = "UseLogonCredential"; Prior = 1; Action = "Set"; Value = 0 }
+        @{ Label = "WDigest absent (no documented default: the safer 0)"; P = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; N = "UseLogonCredential"; Prior = $null; Action = "Set"; Value = 0 }
         @{ Label = "RDP NLA off"; P = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"; N = "UserAuthentication"; Prior = 0; Action = "Set"; Value = 1 }
         @{ Label = "RDP NLA absent"; P = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"; N = "UserAuthentication"; Prior = $null; Action = "Set"; Value = 1 }
         @{ Label = "Point and Print restrict"; P = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"; N = "RestrictDriverInstallationToAdministrators"; Prior = 0; Action = "Remove"; Value = $null }

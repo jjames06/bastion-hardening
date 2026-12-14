@@ -104,8 +104,8 @@ Print Spooler.
   - **Risky CVE settings stay secure.** The CVE revert (Recovery hub 7) never puts back
     AlwaysInstallElevated, WDigest password caching, Remote Desktop without Network Level
     Authentication, or the two Point and Print settings that let anyone install printer
-    drivers. It leaves the secure setting, or removes the value where "not set" is the
-    Windows default, and says what it kept and why. CVE undo records written by 16.0 (in
+    drivers. It leaves the secure setting (removing the value only where Microsoft documents
+    that "not set" is secure) and says what it kept and why. CVE undo records written by 16.0 (in
     plain text) are never merged into a new protected record; they are set aside.
   - **Services** with no recorded start type go back to Manual, never Automatic. Remote
     Registry stays Disabled unless the record says otherwise, and is never set to Automatic;

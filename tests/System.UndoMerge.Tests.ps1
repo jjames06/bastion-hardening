@@ -736,7 +736,7 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0
         Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
         Invoke-BastionCveRevertAll
-        $script:FakeReg.ContainsKey("$($script:WdKey)|UseLogonCredential") | Should -BeFalse -Because "WDigest 1 is never put back; not set is the Windows default (review 4)"
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0 -Because "WDigest 1 is never put back; it is kept off, 0 (review 4)"
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         $script:FakeReg.ContainsKey("$($script:PpKey)|NoWarningNoElevationOnInstall") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected
@@ -806,7 +806,7 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         Set-Content -LiteralPath $script:cveUndoFile -Value $text -Encoding UTF8
         Invoke-BastionCveRevertAll
         Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0 or 16.0.1 CVE record is asked about first; N keeps using it"
-        $script:FakeReg.ContainsKey("$($script:WdKey)|UseLogonCredential") | Should -BeFalse -Because "an older record's WDigest 1 is never put back (review 4, H1a)"
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0 -Because "an older record's WDigest 1 is never put back (review 4, H1a)"
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected
     }

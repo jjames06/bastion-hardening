@@ -135,9 +135,10 @@ function Set-BastionRegDword {
 # the secure Windows default instead (or removes the value where "not set" is the default), and
 # says plainly what it kept and why. Sources (read December 14, 2026): AlwaysInstallElevated,
 # learn.microsoft.com/en-us/windows/win32/msi/alwaysinstallelevated (2025-03-11, "not set" means
-# no elevation; "Microsoft strongly discourages the use of this setting"); WDigest, Microsoft
-# security advisory of May 13, 2014 on support.microsoft.com ("UseLogonCredential value defaults
-# to 0 when the registry entry is not present" on Windows 8.1 and later); Point and Print,
+# no elevation; "Microsoft strongly discourages the use of this setting"); WDigest: Microsoft
+# security advisory 2871997 (learn.microsoft.com, updated 2022-10-14) says Windows 8.1 and later
+# already include the credential protection, but Microsoft does not document what Windows does
+# when UseLogonCredential is missing, so the safer value, 0 (off), is always written; Point and Print,
 # KB5005652 (RestrictDriverInstallationToAdministrators: administrator required when not present,
 # default 1 since August 10, 2021) and KB5005010 (NoWarningNoElevationOnInstall 0 or not defined
 # is the default). RDP-Tcp UserAuthentication (Network Level Authentication): Microsoft publishes
@@ -167,8 +168,11 @@ function Get-BastionCveRestorePlan {
             }
         }
         "hklm:\system\currentcontrolset\control\securityproviders\wdigest|uselogoncredential" {
-            if ($null -ne $p -and $p -ne 0) {
-                return @{ Action = "Remove"; Value = $null; Kept = ("WDigest sign-in caching was on before; it keeps Windows passwords readable in memory. Bastion left it off (not set, the Windows default).{0}" -f $tail) }
+            if ($null -eq $p) {
+                return @{ Action = "Set"; Value = 0; Kept = ("WDigest sign-in caching was not set before. Microsoft does not document what Windows does when it is missing, so Bastion kept it off (0), which keeps Windows passwords out of memory.{0}" -f $tail) }
+            }
+            if ($p -ne 0) {
+                return @{ Action = "Set"; Value = 0; Kept = ("WDigest sign-in caching was on before; it keeps Windows passwords readable in memory. Bastion kept it off (0).{0}" -f $tail) }
             }
         }
         "hklm:\system\currentcontrolset\control\terminal server\winstations\rdp-tcp|userauthentication" {

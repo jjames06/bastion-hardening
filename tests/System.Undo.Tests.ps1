@@ -253,12 +253,13 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
         ($items | Where-Object { $_.Data.Name -eq "RestrictDriverInstallationToAdministrators" }).Data.Prior | Should -BeNullOrEmpty
     }
 
-    It "revert deletes values that were absent before, and never puts back WDigest 1 (review 4: kept off, the Windows default)" {
+    It "revert deletes values that were absent before, and never puts back WDigest 1 (review 4: kept off, 0)" {
         Mock Write-Status { [void]$script:CveShown.Add([string]$Message) }
         $script:CveShown = [System.Collections.Generic.List[string]]::new()
         Invoke-BastionCveRevertAll
         Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" -and $Value -eq 1 }
-        Should -Invoke Remove-ItemProperty -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" }
+        Should -Invoke New-ItemProperty -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" -and $Value -eq 0 }
+        Should -Invoke Remove-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" }
         ($script:CveShown -join "`n") | Should -Match "Kept secure: WDigest sign-in caching was on before"
         Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "RestrictDriverInstallationToAdministrators" }
         Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "NoWarningNoElevationOnInstall" }
