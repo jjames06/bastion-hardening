@@ -1,0 +1,119 @@
+#Requires -Version 5.1
+# CODEMAP FILE: tests/RecordWrites.Tests.ps1
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Role: Pure tests for how record files are written (16.0.2 review 2): every undo, CVE undo and
+#       config record is written to a temporary file in the same folder, locked down, then swapped
+#       in, so a save that fails part way keeps the earlier record (S1, reviewer R2-3).
+# Called by: Invoke-Pester (pure: safe on any PC, no System tag).
+# Calls: Write-BastionRecordFileAtomic, Save-UndoData, Complete-BastionUndoRecord,
+#        Save-BastionCveUndo, Save-BastionConfig. Files only, under TestDrive.
+# Invariants: Safety net installed first. Nothing here applies or undoes anything on Windows.
+# Map: docs/TESTING.md.
+
+BeforeAll {
+    . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+    $script:BastionRoot = $script:BastionRepoRoot
+    foreach ($modulePath in (Get-BastionSourceModulePaths)) { . $modulePath }
+    Install-BastionTestSafetyNet -SandboxRoot $TestDrive
+    Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+    Mock Write-EventLog { }
+    Mock New-EventLog { }
+    $script:Shown = [System.Collections.Generic.List[string]]::new()
+    Mock Write-Host { [void]$script:Shown.Add([string]$Object) }
+    function Get-ShownText { return ($script:Shown -join "`n") }
+    function Clear-TestDataFiles {
+        $dir = Split-Path -Parent $script:undoFile
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File)) {
+            if ($f.Name -like "Bastion-Log-*") { continue }
+            Remove-Item -LiteralPath $f.FullName -Force
+        }
+        $script:Shown.Clear()
+    }
+    function Get-LeftoverTempFiles { return @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "*.tmp" -File) }
+    function New-Rec {
+        param([object[]]$Services = @(), $Dns = $null, $Rdp = $null)
+        $h = @{
+            Timestamp = "x"; ScriptVersion = "16.0.2"; SectionsRun = @("Firewall")
+            DisabledServices = @($Services); FirewallGroups = @(); FirewallRulePriors = @()
+            ProgramsInstalledList = @(); DnsProviderId = "Quad9"; HasDnsSnapshot = $false
+            RdpHostLocked = $false; RdpHostPrior = $null
+        }
+        if ($Dns) { $h.DnsSnapshot = $Dns }
+        if ($Rdp) { $h.RdpHostPrior = $Rdp; $h.RdpHostLocked = $true }
+        $h
+    }
+    # Out-File opens its target with truncate, then writes: simulate a disk that fills up after the truncate.
+    function Use-FailingWrite {
+        param([string]$Target)
+        $script:FailTarget = $Target
+        Mock Out-File {
+            [System.IO.File]::WriteAllText($LiteralPath, '{"Timestamp":"x","Disab')
+            throw "There is not enough space on the disk."
+        } -ParameterFilter { $LiteralPath -eq $script:FailTarget -or $LiteralPath -like ($script:FailTarget + ".saving-*") }
+    }
+}
+
+AfterAll { Remove-BastionTestSafetyNetStubs }
+
+Describe "Record writes are atomic (review 2, S1 and R2-3)" {
+    BeforeEach { Clear-TestDataFiles }
+
+    It "a failed undo save keeps the earlier record and says so (reviewer test)" {
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
+        (Get-BastionJsonFileState -Path $script:undoFile).State | Should -Be "Ok"
+        Use-FailingWrite -Target $script:undoFile
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "Fax"; Original = "Manual" }))
+        (Get-BastionJsonFileState -Path $script:undoFile).State | Should -Be "Ok" -Because "the record from the earlier Apply must survive a failed save (write a temp file, then replace)"
+        @((Read-BastionUndoData).DisabledServices.Name) | Should -Be @("RemoteRegistry")
+        Get-LeftoverTempFiles | Should -BeNullOrEmpty
+        $t = Get-ShownText
+        $t | Should -Match "could not save the undo record"
+        $t | Should -Match "earlier undo record"
+    }
+
+    It "the new record is written and locked down (temporary file and final file both get the ACL)" {
+        Mock Set-Acl { }
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "Fax"; Original = "Manual" }))
+        @((Read-BastionUndoData).DisabledServices.Name) | Should -Be @("RemoteRegistry", "Fax")
+        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -eq $script:undoFile } -Times 2 -Exactly
+        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -like "*Bastion-LastApply.json.saving-*.tmp" } -Times 2 -Exactly
+        Get-LeftoverTempFiles | Should -BeNullOrEmpty
+    }
+
+    It "a failed write after Undo keeps the file and says to move it before the next Apply" {
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "Fax"; Original = "Manual" }))
+        Mock Move-Item { throw "locked" }
+        Use-FailingWrite -Target $script:undoFile
+        $r = Complete-BastionUndoRecord -Remaining $null
+        $r.Ok | Should -BeFalse
+        (Get-BastionJsonFileState -Path $script:undoFile).State | Should -Be "Ok"
+        (Get-ShownText) | Should -Match "move the file"
+    }
+
+    It "a failed CVE undo save keeps the earlier CVE record and says so" {
+        $wd = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"
+        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = @{ Path = $wd; Name = "UseLogonCredential"; Prior = 1 } }) | Should -BeTrue
+        $before = Get-Content -LiteralPath $script:cveUndoFile -Raw
+        Use-FailingWrite -Target $script:cveUndoFile
+        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "SMB"; Kind = "RegDword"; Data = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; Name = "DisableCompression"; Prior = 0 } }) | Should -BeFalse
+        Get-Content -LiteralPath $script:cveUndoFile -Raw | Should -Be $before
+        (Get-ShownText) | Should -Match "earlier CVE undo record was not changed"
+    }
+
+    It "a failed config save keeps the earlier choices and says so" {
+        Save-BastionConfig
+        $before = Get-Content -LiteralPath $script:configFile -Raw
+        Use-FailingWrite -Target $script:configFile
+        Save-BastionConfig
+        Get-Content -LiteralPath $script:configFile -Raw | Should -Be $before
+        (Get-ShownText) | Should -Match "could not save your choices"
+    }
+
+    It "Write-BastionRecordFileAtomic creates a new file when none exists" {
+        $p = Join-Path (Split-Path -Parent $script:undoFile) "Bastion-Test.json"
+        Write-BastionRecordFileAtomic -Path $p -Content '{"a":1}'
+        (Get-Content -LiteralPath $p -Raw | ConvertFrom-Json).a | Should -Be 1
+        Get-LeftoverTempFiles | Should -BeNullOrEmpty
+    }
+}

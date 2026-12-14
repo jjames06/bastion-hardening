@@ -264,8 +264,7 @@ function Import-BastionLegacyTempState {
     }
     try {
         $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = $flat; Copied = @($copied); NotCopied = @($refused); AlreadyPresent = @($kept) }
-        ($note | ConvertTo-Json -Depth 4) | Out-File -LiteralPath $marker -Encoding utf8 -Force -ErrorAction Stop
-        Set-BastionSensitiveFileAcl -Path $marker
+        Write-BastionRecordFileAtomic -Path $marker -Content ($note | ConvertTo-Json -Depth 4)
     } catch {
         Write-Log ("Could not write {0}: {1}" -f $marker, $_.Exception.Message) -Level Warning -NoConsole
     }
@@ -598,6 +597,58 @@ function Set-BastionSensitiveFileAcl {
     }
 }
 
+function Write-BastionRecordFileAtomic {
+    <#
+    .SYNOPSIS
+      Write a record file so a failed save never leaves a half-written or empty record.
+    .DESCRIPTION
+      WHAT: Writes Content to <name>.saving-<id>.tmp in the same folder, locks that file down
+            (Set-BastionSensitiveFileAcl), then swaps it in: [IO.File]::Replace when the record
+            exists (Windows ReplaceFile, same volume), [IO.File]::Move when it does not. The
+            final file is locked down again, because Replace keeps the old file's permissions.
+      WHY: Out-File truncates first. A full disk, a power cut or Ctrl+C between the truncate
+            and the end of the write left an empty or broken undo record, and with it no way
+            to Undo the earlier Apply (16.0.2 review 2, S1).
+      FAILURE: Throws with the reason. The earlier file is left as it was: if Windows moved it
+            to the backup name but could not finish, it is moved back. The temporary file is
+            always removed.
+      RETURN: None.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Content
+    )
+    $dir = Split-Path -Parent $Path
+    $leaf = Split-Path -Leaf $Path
+    $id = [guid]::NewGuid().ToString("N")
+    $tmp = Join-Path $dir ("{0}.saving-{1}.tmp" -f $leaf, $id)
+    $bak = Join-Path $dir ("{0}.replaced-{1}.tmp" -f $leaf, $id)
+    try {
+        $Content | Out-File -LiteralPath $tmp -Encoding utf8 -Force -ErrorAction Stop
+        Set-BastionSensitiveFileAcl -Path $tmp
+        if (Test-Path -LiteralPath $Path) {
+            try {
+                [System.IO.File]::Replace($tmp, $Path, $bak, $true)
+            } catch {
+                # ReplaceFile can fail after it moved the old file to the backup name.
+                if (-not (Test-Path -LiteralPath $Path) -and (Test-Path -LiteralPath $bak)) {
+                    try { [System.IO.File]::Move($bak, $Path) } catch {}
+                }
+                throw
+            }
+        } else {
+            [System.IO.File]::Move($tmp, $Path)
+        }
+        Set-BastionSensitiveFileAcl -Path $Path
+    } finally {
+        foreach ($p in @($tmp, $bak)) {
+            if (Test-Path -LiteralPath $p) {
+                try { Remove-Item -LiteralPath $p -Force -ErrorAction Stop } catch { Write-Log ("Could not remove temporary file {0}: {1}" -f $p, $_.Exception.Message) -Level Warning -NoConsole }
+            }
+        }
+    }
+}
+
 function Get-BastionLockdownSids {
     <#
     .SYNOPSIS
@@ -900,6 +951,7 @@ function Save-BastionConfig {
       NOTES: Preferences are not secret; ACL is defense-in-depth for path choices.
     #>
     if (-not (Ensure-BastionPaths)) { return }
+    $hadFile = $false
     try {
         $data = @{
             Version = $script:Config.ScriptVersion
@@ -924,12 +976,15 @@ function Save-BastionConfig {
         foreach ($k in $script:ProgramInstallRoots.Keys) { $data.ProgramInstallRoots[$k] = $script:ProgramInstallRoots[$k] }
         foreach ($k in $script:BrowserPolicyModes.Keys) { $data.BrowserPolicyModes[$k] = [string]$script:BrowserPolicyModes[$k] }
         foreach ($k in $script:BrowserEchLocks.Keys) { $data.BrowserEchLocks[$k] = [bool]$script:BrowserEchLocks[$k] }
-        $data | ConvertTo-Json -Depth 6 | Out-File -LiteralPath $script:configFile -Encoding utf8 -Force
-        # Preferences are not secret, but ACL reduces casual read of custom paths / section choices
-        # by local standard users (same posture as undo file: SYSTEM + Administrators).
-        Set-BastionSensitiveFileAcl -Path $script:configFile
+        # Atomic, and locked to SYSTEM + Administrators (same posture as the undo file): a failed
+        # save keeps the earlier choices instead of an empty file.
+        $hadFile = Test-Path -LiteralPath $script:configFile
+        Write-BastionRecordFileAtomic -Path $script:configFile -Content ($data | ConvertTo-Json -Depth 6)
     } catch {
-        Write-Log ("Config save failed: {0}" -f $_.Exception.Message) -Level Warning
+        Write-Log ("Config save failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        $kept = "Your choices apply until Bastion closes, but you will need to choose them again next time."
+        if ($hadFile) { $kept = "The choices saved earlier were kept. Your new choices apply until Bastion closes." }
+        Write-Status ("Bastion could not save your choices ({0}). {1}" -f $_.Exception.Message, $kept) "Warn"
     }
 }
 
@@ -1266,7 +1321,8 @@ function Save-UndoData($Data) {
             firewall groups and rules, the DNS snapshot (per adapter) and the RDP host
             prior from an earlier Apply always win over this Apply's captures, which
             only add what is new. Converts DnsSnapshot and RdpHostPrior to protected
-            blobs, removes plaintext keys, then JSON Out-File + sensitive ACL.
+            blobs, removes plaintext keys, then writes it with Write-BastionRecordFileAtomic
+            (temporary file, locked down, swapped in), so a failed save keeps the earlier record.
       WHY: Undo must restore the state from BEFORE the first Bastion Apply. 16.0.1 and
             earlier overwrote services, firewall groups, the RDP prior (with the
             hardened state) and the DNS snapshot on every Apply.
@@ -1278,6 +1334,7 @@ function Save-UndoData($Data) {
             (another administrator may still restore it); no plaintext fallback.
     #>
     if (-not (Ensure-BastionPaths)) { return }
+    $hadRecord = $false
     try {
         if ($Data -isnot [hashtable]) {
             Write-Log "Save-UndoData expected hashtable" -Level Warning
@@ -1416,10 +1473,12 @@ function Save-UndoData($Data) {
             $Data["ApplyAccount"] = Get-BastionCurrentAccountName
         }
 
-        $Data | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force -ErrorAction Stop
-        Set-BastionSensitiveFileAcl -Path $script:undoFile
+        $hadRecord = Test-Path -LiteralPath $script:undoFile
+        Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($Data | ConvertTo-Json -Depth 10)
     } catch {
-        Write-Status ("Bastion could not save the undo record for this Apply ({0}). The changes from this Apply stay in place, but Undo may not reverse them. Use System Restore to go back if you need to." -f $_.Exception.Message) "Failed"
+        $kept = ""
+        if ($hadRecord) { $kept = " The earlier undo record was kept as it was." }
+        Write-Status ("Bastion could not save the undo record for this Apply ({0}).{1} The changes from this Apply stay in place, but Undo may not reverse them. Use System Restore to go back if you need to." -f $_.Exception.Message, $kept) "Failed"
     }
 }
 
@@ -1878,8 +1937,7 @@ function Complete-BastionUndoRecord {
     }
     if ($rec) {
         try {
-            $rec | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force -ErrorAction Stop
-            Set-BastionSensitiveFileAcl -Path $script:undoFile
+            Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($rec | ConvertTo-Json -Depth 10)
         } catch {
             Write-Status ("Bastion could not update its undo record after Undo ({0}). Before your next Apply, move the file {1} out of that folder (for example to your Desktop), or the next Undo may bring back settings from before this Undo." -f $_.Exception.Message, $script:undoFile) "Failed"
             return @{ Ok = $false; Retired = $retired }

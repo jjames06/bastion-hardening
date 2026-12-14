@@ -238,14 +238,15 @@ function Write-BastionCveUndoPayload {
         ApplyAccount    = (Get-BastionCurrentAccountName)
         ItemsProtected  = $blob
     }
+    $hadFile = Test-Path -LiteralPath $path
     try {
-        ($payload | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $path -Encoding utf8 -Force -ErrorAction Stop
+        # Atomic and locked down: a failed write keeps the earlier record (16.0.2 review 2, S1).
+        Write-BastionRecordFileAtomic -Path $path -Content ($payload | ConvertTo-Json -Depth 8)
     } catch {
-        Write-Status ("Bastion could not write its CVE undo record ({0})." -f $_.Exception.Message) "Warn"
+        $kept = ""
+        if ($hadFile) { $kept = " The earlier CVE undo record was not changed." }
+        Write-Status ("Bastion could not write its CVE undo record ({0}).{1}" -f $_.Exception.Message, $kept) "Warn"
         return $false
-    }
-    if (Get-Command Set-BastionSensitiveFileAcl -ErrorAction SilentlyContinue) {
-        Set-BastionSensitiveFileAcl -Path $path
     }
     return $true
 }

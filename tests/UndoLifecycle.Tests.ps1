@@ -148,7 +148,7 @@ Describe "Complete-BastionUndoRecord" {
     It "when the record can be neither renamed nor rewritten, it says plainly what to do" {
         Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
         Mock Move-Item { throw "file in use (test)" }
-        Mock Out-File { throw "access denied (test)" } -ParameterFilter { $LiteralPath -eq $script:undoFile }
+        Mock Out-File { throw "access denied (test)" } -ParameterFilter { $LiteralPath -eq $script:undoFile -or $LiteralPath -like ($script:undoFile + ".saving-*") }
         $r = Complete-BastionUndoRecord -Remaining $null
         $r.Ok | Should -BeFalse
         $text = Get-ShownText

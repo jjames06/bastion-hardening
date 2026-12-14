@@ -128,7 +128,7 @@ Describe "Apply with an undo file that cannot be read" {
     }
 
     It "reports a failed save in plain words and lists it in the Apply summary" {
-        Mock Out-File { throw "Access is denied (test)" } -ParameterFilter { $LiteralPath -eq $script:undoFile }
+        Mock Out-File { throw "Access is denied (test)" } -ParameterFilter { $LiteralPath -eq $script:undoFile -or $LiteralPath -like ($script:undoFile + ".saving-*") }
         Save-UndoData (New-TestApplyRecord)
         Test-Path -LiteralPath $script:undoFile | Should -BeFalse
         $text = Get-ShownText
