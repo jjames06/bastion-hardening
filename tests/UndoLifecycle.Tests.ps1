@@ -132,7 +132,7 @@ Describe "Complete-BastionUndoRecord" {
         @($u.FirewallGroups | Where-Object { $_ }).Count | Should -Be 0
         $u.DnsSnapshotProtected | Should -Be $blob
         $u.HasDnsSnapshot | Should -BeTrue
-        $u.ApplyAccount | Should -Be "OTHERPC\alice"
+        $u.DnsAccount | Should -Be "OTHERPC\alice" -Because "the kept DNS part stays with the account that can read it"
         $u.RdpHostLocked | Should -BeFalse
     }
 
@@ -197,11 +197,45 @@ Describe "The undo record names the Windows account that can read it" {
         $script:Me | Should -Match '\\' -Because "DOMAIN\user, nothing else"
     }
 
-    It "keeps the earlier account when it keeps an earlier blob this account cannot read" {
+    It "keeps the earlier account for an earlier blob this account cannot read" {
         $raw = @{ DnsSnapshotProtected = (New-ForeignBlob); HasDnsSnapshot = $true; ApplyAccount = "OTHERPC\alice"; DisabledServices = @(); FirewallGroups = @() }
         ($raw | ConvertTo-Json) | Out-File -LiteralPath $script:undoFile -Encoding utf8
         Save-UndoData (New-Rec -Dns (New-Snap "{g1}" @("9.9.9.9")))
-        (Read-BastionUndoData).ApplyAccount | Should -Be "OTHERPC\alice"
+        $u = Read-BastionUndoData
+        $u.DnsAccount | Should -Be "OTHERPC\alice"
+        $u.ApplyAccount | Should -Be $script:Me -Because "ApplyAccount is the account that wrote the record"
+    }
+
+    It "names the right account for each part: DNS carried from another account, Remote Desktop added now (review 2, R2-4)" {
+        $rec = [ordered]@{ Timestamp = "t"; ScriptVersion = "16.0.2"; DisabledServices = @(); FirewallGroups = @(); FirewallRulePriors = @()
+            HasDnsSnapshot = $true; DnsSnapshotProtected = (New-ForeignBlob); RdpHostLocked = $false; ApplyAccount = "OTHERPC\alice" }
+        $rec | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force
+        Save-UndoData (New-Rec -Rdp @{ fDenyTSConnections = 0; ServiceStartType = "Automatic"; ServiceStatus = "Running" })
+        $u = Read-BastionUndoData
+        (Get-BastionRdpHostPriorFromUndo -UndoData $u) | Should -Not -BeNullOrEmpty
+        $u.RdpAccount | Should -Be $script:Me -Because "if this RDP blob later fails, the message must not tell the owner to sign in as alice"
+        $u.DnsAccount | Should -Be "OTHERPC\alice"
+        $script:Shown.Clear()
+        $u.RdpHostPriorProtected = (New-ForeignBlob)
+        Get-BastionRdpHostPriorFromUndo -UndoData $u | Should -BeNullOrEmpty
+        $rdpText = Get-ShownText
+        $rdpText | Should -Match "damaged"
+        $rdpText | Should -Not -Match "alice"
+        $script:Shown.Clear()
+        Get-BastionDnsSnapshotFromUndo -UndoData $u | Should -BeNullOrEmpty
+        (Get-ShownText) | Should -Match ([regex]::Escape("Sign in as OTHERPC\alice"))
+    }
+
+    It "a part carried from a 16.0 or 16.0.1 record keeps no account name (the record never said)" {
+        $rec = [ordered]@{ Timestamp = "t"; ScriptVersion = "16.0.1"; DisabledServices = @(); FirewallGroups = @()
+            HasDnsSnapshot = $true; DnsSnapshotProtected = (New-ForeignBlob); RdpHostLocked = $false }
+        $rec | ConvertTo-Json -Depth 10 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force
+        Save-UndoData (New-Rec -Rdp @{ fDenyTSConnections = 0; ServiceStartType = "Automatic"; ServiceStatus = "Running" })
+        $u = Read-BastionUndoData
+        $u.DnsAccount | Should -Be ""
+        $u.RdpAccount | Should -Be $script:Me
+        Get-BastionDnsSnapshotFromUndo -UndoData $u | Should -BeNullOrEmpty
+        Get-ShownText | Should -Match "another Windows account, or the record is damaged"
     }
 
     It "the DNS reader names the other account when the record came from one" {

@@ -119,6 +119,8 @@ function Invoke-UndoHardening {
         FirewallRulePriors = [System.Collections.Generic.List[object]]::new()
         FirewallProfilePriors = [System.Collections.Generic.List[object]]::new()
         ApplyAccount = [string]$undoData.ApplyAccount
+        DnsAccount = (Get-BastionUndoPartAccount -UndoData $undoData -Part Dns)
+        RdpAccount = (Get-BastionUndoPartAccount -UndoData $undoData -Part Rdp)
     }
 
     # Services, Print Spooler included: the recorded start type. Spooler is no longer forced on.
@@ -221,10 +223,11 @@ function Invoke-UndoHardening {
             if (@($res.Failed).Count -gt 0) {
                 $left = [ordered]@{ CapturedAt = $snap.CapturedAt; Version = 2; Adapters = @($res.Failed | ForEach-Object { $_.Row }) }
                 $blob = Protect-BastionBlob -PlainText ($left | ConvertTo-Json -Depth 8 -Compress)
-                if ($blob) { $remaining.DnsSnapshotProtected = $blob }
+                # Written now by this account, so this account is the one that can read it.
+                if ($blob) { $remaining.DnsSnapshotProtected = $blob; $remaining.DnsAccount = Get-BastionCurrentAccountName }
             }
         } else {
-            [void]$failed.Add("DNS settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network."))
+            [void]$failed.Add("DNS settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network." -Part Dns))
             Write-Host "  [DNS] DNS was not changed." -ForegroundColor Yellow
             $remaining.DnsSnapshotProtected = [string]$undoData.DnsSnapshotProtected
         }
@@ -256,11 +259,15 @@ function Invoke-UndoHardening {
                 $restored++
             } catch {
                 [void]$failed.Add(("Remote Desktop host: {0}" -f $_.Exception.Message))
-                $blob = if ($undoData.RdpHostPriorProtected) { [string]$undoData.RdpHostPriorProtected } else { Protect-BastionBlob -PlainText ($prior | ConvertTo-Json -Depth 6 -Compress) }
+                $blob = [string]$undoData.RdpHostPriorProtected
+                if (-not $blob) {
+                    $blob = Protect-BastionBlob -PlainText ($prior | ConvertTo-Json -Depth 6 -Compress)
+                    $remaining.RdpAccount = Get-BastionCurrentAccountName
+                }
                 if ($blob) { $remaining.RdpHostPriorProtected = $blob }
             }
         } elseif ($undoData.RdpHostPriorProtected) {
-            [void]$failed.Add("Remote Desktop settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access."))
+            [void]$failed.Add("Remote Desktop settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access." -Part Rdp))
             Write-Host "  [RDP host] Remote Desktop was not changed." -ForegroundColor Yellow
             $remaining.RdpHostPriorProtected = [string]$undoData.RdpHostPriorProtected
         }

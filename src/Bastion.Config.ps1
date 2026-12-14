@@ -873,19 +873,49 @@ function Test-BastionUndoHasDnsSnapshot {
     return $false
 }
 
+function Get-BastionUndoPartAccount {
+    <#
+    .SYNOPSIS
+      The Windows account that can read one protected part (DNS or Remote Desktop) of an undo record.
+    .DESCRIPTION
+      WHAT: DnsAccount or RdpAccount (16.0.2 review 2, S6), else ApplyAccount (16.0.2 records
+            written before per-part accounts), else "".
+      WHY: The DNS part can be carried over from an earlier Apply by another account while
+            this account adds the Remote Desktop part. One name for both told the owner to sign
+            in as the wrong account.
+      RETURN: [string]; "" when the record does not say (16.0 and 16.0.1).
+    #>
+    param($UndoData, [Parameter(Mandatory)][ValidateSet("Dns", "Rdp")][string]$Part)
+    if ($null -eq $UndoData) { return "" }
+    $prop = "{0}Account" -f $Part
+    try {
+        if ($UndoData -is [System.Collections.IDictionary]) {
+            if ($UndoData.Contains($prop)) { return [string]$UndoData[$prop] }
+            return [string]$UndoData["ApplyAccount"]
+        }
+        if ($UndoData.PSObject.Properties[$prop]) { return [string]$UndoData.$prop }
+        return [string]$UndoData.ApplyAccount
+    } catch { return "" }
+}
+
 function Get-BastionUndoReadFailureText {
     <#
     .SYNOPSIS
       Plain words for an undo blob (DNS, Remote Desktop, CVE) this Windows account cannot open.
     .DESCRIPTION
-      WHAT: Compares the record's ApplyAccount with the current account:
+      WHAT: Compares the account recorded for that part (Get-BastionUndoPartAccount with -Part,
+            else ApplyAccount) with the current account:
             another account -> name it and say to sign in as it; same account -> the record is
-            damaged; no ApplyAccount (records from 16.0.1 and earlier) -> say either may apply.
+            damaged; no account (records from 16.0.1 and earlier) -> say either may apply.
       RETURN: [string] ending with What to do ($Fallback).
     #>
-    param($UndoData, [Parameter(Mandatory)][string]$What, [Parameter(Mandatory)][string]$Fallback)
+    param($UndoData, [Parameter(Mandatory)][string]$What, [Parameter(Mandatory)][string]$Fallback, [ValidateSet("", "Dns", "Rdp")][string]$Part = "")
     $acct = ""
-    try { $acct = [string]$UndoData.ApplyAccount } catch {}
+    if ($Part) {
+        $acct = Get-BastionUndoPartAccount -UndoData $UndoData -Part $Part
+    } else {
+        try { $acct = [string]$UndoData.ApplyAccount } catch {}
+    }
     if ([string]::IsNullOrWhiteSpace($acct)) {
         return ("Bastion could not read the saved {0}. They were saved by another Windows account, or the record is damaged. If another account ran Apply, sign in as that account and try again; otherwise {1}" -f $What, $Fallback)
     }
@@ -932,7 +962,7 @@ function Get-BastionDnsSnapshotFromUndo {
             if ($plain) {
                 return (Repair-BastionDnsSnapshotValues -Snapshot ($plain | ConvertFrom-Json))
             }
-            Write-BastionUndoReadWarning -Blob ([string]$UndoData.DnsSnapshotProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network.")
+            Write-BastionUndoReadWarning -Blob ([string]$UndoData.DnsSnapshotProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network." -Part Dns)
             return $null
         }
     } catch {}
@@ -1460,17 +1490,23 @@ function Save-UndoData($Data) {
             $Data["HasDnsSnapshot"] = [bool]($Data["DnsSnapshotProtected"])
         }
 
-        # Which Windows account can read the DPAPI parts (named in messages; nothing else stored).
-        # An earlier blob carried over unchanged keeps the earlier account's name.
-        $carried = $false
-        if ($existing) {
-            if ($existing.DnsSnapshotProtected -and -not $wroteNewDns -and $Data["DnsSnapshotProtected"] -eq [string]$existing.DnsSnapshotProtected) { $carried = $true }
-            if ($existing.RdpHostPriorProtected -and -not $wroteNewRdp -and $Data["RdpHostPriorProtected"] -eq [string]$existing.RdpHostPriorProtected) { $carried = $true }
-        }
-        if ($carried -and $existing.ApplyAccount) {
-            $Data["ApplyAccount"] = [string]$existing.ApplyAccount
-        } else {
-            $Data["ApplyAccount"] = Get-BastionCurrentAccountName
+        # Which Windows account can read each DPAPI part (named in messages; nothing else stored).
+        # A part carried over unchanged from the earlier record keeps the earlier part's account
+        # ("" when a 16.0 or 16.0.1 record did not say); a part written now is this account's.
+        # ApplyAccount is the account that wrote this record (review 2, S6).
+        $me = Get-BastionCurrentAccountName
+        $Data["ApplyAccount"] = $me
+        foreach ($part in @(
+                @{ Name = "Dns"; Blob = "DnsSnapshotProtected"; Wrote = $wroteNewDns },
+                @{ Name = "Rdp"; Blob = "RdpHostPriorProtected"; Wrote = $wroteNewRdp })) {
+            $key = "{0}Account" -f $part.Name
+            if (-not $Data[$part.Blob]) { [void]$Data.Remove($key); continue }
+            $carriedPart = $existing -and -not $part.Wrote -and [string]$existing.($part.Blob) -and ($Data[$part.Blob] -eq [string]$existing.($part.Blob))
+            if ($carriedPart) {
+                $Data[$key] = Get-BastionUndoPartAccount -UndoData $existing -Part $part.Name
+            } else {
+                $Data[$key] = $me
+            }
         }
 
         $hadRecord = Test-Path -LiteralPath $script:undoFile
@@ -1531,7 +1567,7 @@ function Get-BastionRdpHostPriorFromUndo {
         if ($UndoData.RdpHostPriorProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$UndoData.RdpHostPriorProtected)
             if ($plain) { return (Test-BastionRdpPriorValues -Prior ($plain | ConvertFrom-Json)) }
-            Write-BastionUndoReadWarning -Blob ([string]$UndoData.RdpHostPriorProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access.")
+            Write-BastionUndoReadWarning -Blob ([string]$UndoData.RdpHostPriorProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access." -Part Rdp)
             return $null
         }
         # Legacy / intermediate builds may have stored prior in plaintext.
@@ -1914,8 +1950,15 @@ function Complete-BastionUndoRecord {
             ApplyAccount = $(if ($Remaining["ApplyAccount"]) { [string]$Remaining["ApplyAccount"] } else { Get-BastionCurrentAccountName })
         }
         if (@($Remaining["FirewallProfilePriors"] | Where-Object { $_ }).Count -gt 0) { $rec.FirewallProfilePriors = @($Remaining["FirewallProfilePriors"] | Where-Object { $_ }) }
-        if ($Remaining["DnsSnapshotProtected"]) { $rec.DnsSnapshotProtected = [string]$Remaining["DnsSnapshotProtected"] }
-        if ($Remaining["RdpHostPriorProtected"]) { $rec.RdpHostPriorProtected = [string]$Remaining["RdpHostPriorProtected"] }
+        # Each kept protected part keeps the account that can read it ("" when the record did not say).
+        if ($Remaining["DnsSnapshotProtected"]) {
+            $rec.DnsSnapshotProtected = [string]$Remaining["DnsSnapshotProtected"]
+            $rec.DnsAccount = Get-BastionUndoPartAccount -UndoData $Remaining -Part Dns
+        }
+        if ($Remaining["RdpHostPriorProtected"]) {
+            $rec.RdpHostPriorProtected = [string]$Remaining["RdpHostPriorProtected"]
+            $rec.RdpAccount = Get-BastionUndoPartAccount -UndoData $Remaining -Part Rdp
+        }
     }
     $retired = $null
     if (Test-Path -LiteralPath $script:undoFile) {
