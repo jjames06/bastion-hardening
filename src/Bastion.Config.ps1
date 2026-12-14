@@ -1791,8 +1791,8 @@ function Merge-BastionUndoFirewallRecord {
       WHAT: FirewallGroups is the union (earlier order first). FirewallRulePriors holds,
             per group, the rules Bastion disabled (each was enabled before). A group
             recorded by 16.0.1 or earlier has no per-rule entry: it stays that way, and
-            Undo re-enables that whole group's inbound rules as 16.0.1 did, because the
-            file cannot say which rules were off before.
+            Undo turns on only the group's rules that Windows turns on by default (review 5),
+            because the file cannot say which rules were off before.
       WHY: Earlier priors win. A later Apply that finds the rules already off must not
             wipe the record, and a rule that was off before the first Apply is never
             recorded, so Undo leaves it off.

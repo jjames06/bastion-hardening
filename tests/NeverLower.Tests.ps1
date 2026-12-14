@@ -103,6 +103,116 @@ Describe "Remote access and file sharing firewall groups stay off" {
     }
 }
 
+Describe "Older records with only a group name: Undo turns on Windows' own default rules, never more (review 5, item 2)" {
+    BeforeAll {
+        # Clean Windows defaults recorded by review 5 (Network Discovery 12 of 27 inbound on,
+        # mDNS 3 of 3, Remote Assistance 6 of 8).
+        $script:CleanRules = @{}
+        $g = $null
+        foreach ($line in [System.IO.File]::ReadAllLines((Join-Path $script:FixtureDir "FirewallGroups-clean-defaults.txt"))) {
+            if ($line -match '^== (.+)$') { $g = $Matches[1]; $script:CleanRules[$g] = [System.Collections.Generic.List[object]]::new(); continue }
+            if (-not $g -or $line -notmatch '^(\S+) \| (.+) \| profile=(.+) \| enabled=(True|False)$') { continue }
+            [void]$script:CleanRules[$g].Add([PSCustomObject]@{ Name = $Matches[1]; DisplayName = $Matches[2]; Profile = $Matches[3]; Direction = "Inbound"; DefaultEnabled = $Matches[4] })
+        }
+        # What Windows keeps for each shipped rule, in its own text format.
+        function New-TestShippedText {
+            param([object[]]$Rules)
+            $t = @{}
+            foreach ($r in $Rules) {
+                $active = if ($r.DefaultEnabled -eq "True") { "TRUE" } else { "FALSE" }
+                $t[$r.Name] = "v2.33|Action=Allow|Active=$active|Dir=In|Protocol=17|Profile=Private|Name=@FirewallAPI.dll,-1|"
+            }
+            return $t
+        }
+    }
+
+    It "reads Windows' rule text: Active and Dir, in any letter case, and nothing from a broken text" {
+        $r = ConvertFrom-BastionFirewallRuleText -Text "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|"
+        $r.Active | Should -BeTrue
+        $r.Direction | Should -BeExactly "In"
+        $r = ConvertFrom-BastionFirewallRuleText -Text "v2.30|active=false|dir=out|"
+        $r.Active | Should -BeFalse
+        $r.Direction | Should -BeExactly "Out"
+        $r = ConvertFrom-BastionFirewallRuleText -Text "garbage"
+        $r.Active | Should -BeNullOrEmpty
+        $r.Direction | Should -BeNullOrEmpty
+        $r = ConvertFrom-BastionFirewallRuleText -Text "v2.33|Active=TRUEX|Dir=In|"
+        $r.Active | Should -BeNullOrEmpty -Because "only exactly TRUE or FALSE counts"
+    }
+
+    It "lists only shipped inbound rules that Windows turns on (outbound and off rules are not in the list)" {
+        Mock Get-BastionFirewallDefaultRuleText {
+            @{
+                "NETDIS-DAS-In-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|"
+                "NETDIS-DAS-In-UDP"        = "v2.33|Action=Allow|Active=FALSE|Dir=In|Profile=Domain|Profile=Public|"
+                "NETDIS-LLMNR-Out-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=Out|Profile=Private|"
+                "Broken"                   = "not a rule"
+            }
+        }
+        $s = Get-BastionFirewallShippedOnInboundRules
+        $s.Ok | Should -BeTrue
+        @($s.Names) | Should -Be @("NETDIS-DAS-In-UDP-Active")
+        $s.Names.Contains("netdis-das-in-udp-active") | Should -BeTrue -Because "rule names are matched ignoring letter case"
+    }
+
+    It "fails safe when Windows' default list cannot be read or is empty (Ok false, a reason, no names)" {
+        Mock Get-BastionFirewallDefaultRuleText { throw "Requested registry access is not allowed." }
+        $s = Get-BastionFirewallShippedOnInboundRules
+        $s.Ok | Should -BeFalse
+        $s.Reason | Should -Match "registry access"
+        $s.Names.Count | Should -Be 0
+        Mock Get-BastionFirewallDefaultRuleText { @{} }
+        $s = Get-BastionFirewallShippedOnInboundRules
+        $s.Ok | Should -BeFalse
+        $s.Reason | Should -Match "no default rules"
+    }
+
+    It "<G>: from every inbound rule of the group, only the <N> Windows turns on by default are turned on" -ForEach @(
+        @{ G = "Network Discovery"; N = 12 }, @{ G = "mDNS"; N = 3 }, @{ G = "Remote Assistance"; N = 6 }
+    ) {
+        $rules = @($script:CleanRules[$G])
+        $script:TestShippedRules = $rules
+        Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
+        $shipped = Get-BastionFirewallShippedOnInboundRules
+        $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped $shipped
+        @($plan.Enable).Count | Should -Be $N
+        $want = @($rules | Where-Object { $_.DefaultEnabled -eq "True" } | ForEach-Object Name | Sort-Object)
+        @($plan.Enable | ForEach-Object Name | Sort-Object) | Should -Be $want -Because "after Undo the group must equal the clean Windows default exactly"
+        $plan.LeftOff | Should -Be ($rules.Count - $N)
+        $plan.Reason | Should -BeNullOrEmpty
+    }
+
+    It "Network Discovery for Domain and Public networks (off in Windows) is never turned on" {
+        $rules = @($script:CleanRules["Network Discovery"])
+        $script:TestShippedRules = $rules
+        Mock Get-BastionFirewallDefaultRuleText { New-TestShippedText -Rules $script:TestShippedRules }
+        $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped (Get-BastionFirewallShippedOnInboundRules)
+        @($plan.Enable | Where-Object { $_.Name -in @("NETDIS-LLMNR-In-UDP", "NETDIS-NB_Name-In-UDP", "NETDIS-SSDPSrv-In-UDP", "NETDIS-UPnPHost-In-TCP") }).Count | Should -Be 0
+    }
+
+    It "turns on nothing, and says why, when Windows' default list could not be read" {
+        $rules = @($script:CleanRules["Network Discovery"])
+        $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped @{ Ok = $false; Names = (New-Object 'System.Collections.Generic.HashSet[string]'); Reason = "the key is missing" }
+        @($plan.Enable).Count | Should -Be 0
+        $plan.LeftOff | Should -Be $rules.Count
+        $plan.Reason | Should -Match "the key is missing"
+    }
+
+    It "on this PC (read only): Windows' own default list matches the clean defaults review 5 recorded" {
+        # Windows client only: the clean defaults were recorded on Windows 11; CI runs on Windows Server.
+        if ([int](Get-CimInstance -ClassName Win32_OperatingSystem).ProductType -ne 1) { Set-ItResult -Skipped -Because "not Windows client (the recorded defaults are Windows client defaults)"; return }
+        $s = Get-BastionFirewallShippedOnInboundRules
+        if (-not $s.Ok) { Set-ItResult -Skipped -Because ("this PC has no readable default firewall list: {0}" -f $s.Reason); return }
+        $nd = @(Get-NetFirewallRule -DisplayGroup "Network Discovery" -ErrorAction SilentlyContinue)
+        if ($nd.Count -eq 0) { Set-ItResult -Skipped -Because "this PC has no Network Discovery rules"; return }
+        foreach ($g in @("Network Discovery", "mDNS")) {
+            foreach ($r in @($script:CleanRules[$g])) {
+                $s.Names.Contains($r.Name) | Should -Be ($r.DefaultEnabled -eq "True") -Because ("{0} ({1}) is {2} on a clean Windows" -f $r.Name, $g, $r.DefaultEnabled)
+            }
+        }
+    }
+}
+
 Describe "Services: never weaker than the Windows default when the record does not say" {
     It "a recorded start type is the customer's own and is put back" {
         (Get-BastionServiceUndoStartType -Name "LanmanServer" -Recorded "Automatic").StartType | Should -BeExactly "Automatic"

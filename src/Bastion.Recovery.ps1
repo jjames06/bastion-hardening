@@ -63,6 +63,105 @@ $script:BastionUndoHeldFirewallGroups = @(
     "File and Printer Sharing", "File and Printer Sharing over SMBDirect"
 )
 
+# Where Windows keeps the firewall rules it ships with, one value per rule: the value name is the
+# rule's Name (for example NETDIS-DAS-In-UDP-Active) and the text is Windows' own rule format
+# ("v2.33|Action=Allow|Active=TRUE|Dir=In|..."). Read only. Microsoft documents that text format
+# for the live rules under ...\SharedAccess\Parameters\FirewallPolicy\FirewallRules ("Enable or
+# disable a firewall rule on an Azure VM Guest OS", learn.microsoft.com, read December 14, 2026);
+# it does not document this Defaults copy. Review 5 checked it: on Windows 11 its Active=TRUE
+# inbound rules are exactly the rules on in a clean Windows Sandbox (Network Discovery 12 of 27,
+# mDNS 3 of 3, Remote Assistance 6 of 8). When it cannot be read, Bastion turns nothing on.
+$script:BastionFirewallDefaultRulesKey = "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Defaults\FirewallPolicy\FirewallRules"
+
+function ConvertFrom-BastionFirewallRuleText {
+    <#
+    .SYNOPSIS
+      Active and Dir from one rule in Windows' firewall rule text. Pure.
+    .DESCRIPTION
+      RETURN: @{ Active = $true, $false or $null; Direction = "In", "Out" or $null }. Only the
+            exact words TRUE/FALSE and In/Out (any letter case) count; anything else is $null.
+    #>
+    param([string]$Text)
+    $active = $null; $dir = $null
+    foreach ($part in @(([string]$Text) -split '\|')) {
+        $kv = $part -split '=', 2
+        if ($kv.Count -ne 2) { continue }
+        $k = $kv[0].Trim(); $v = $kv[1].Trim()
+        if ([string]::Equals($k, "Active", [StringComparison]::OrdinalIgnoreCase)) {
+            if ([string]::Equals($v, "TRUE", [StringComparison]::OrdinalIgnoreCase)) { $active = $true }
+            elseif ([string]::Equals($v, "FALSE", [StringComparison]::OrdinalIgnoreCase)) { $active = $false }
+        } elseif ([string]::Equals($k, "Dir", [StringComparison]::OrdinalIgnoreCase)) {
+            if ([string]::Equals($v, "In", [StringComparison]::OrdinalIgnoreCase)) { $dir = "In" }
+            elseif ([string]::Equals($v, "Out", [StringComparison]::OrdinalIgnoreCase)) { $dir = "Out" }
+        }
+    }
+    return @{ Active = $active; Direction = $dir }
+}
+
+function Get-BastionFirewallDefaultRuleText {
+    <#
+    .SYNOPSIS
+      Windows' shipped firewall rules: hashtable rule Name -> rule text. Read only; throws when
+      the key cannot be read (the caller turns that into "turn nothing on").
+    #>
+    $key = Get-Item -LiteralPath $script:BastionFirewallDefaultRulesKey -ErrorAction Stop
+    $map = @{}
+    foreach ($n in @($key.GetValueNames())) {
+        if ([string]::IsNullOrWhiteSpace($n)) { continue }
+        $map[[string]$n] = [string]$key.GetValue($n)
+    }
+    return $map
+}
+
+function Get-BastionFirewallShippedOnInboundRules {
+    <#
+    .SYNOPSIS
+      The Names of the inbound firewall rules Windows turns on by default.
+    .DESCRIPTION
+      WHY (review 5, item 2): an undo record from 16.0 or 16.0.1 names only the firewall group, so
+            Undo cannot know which of its rules were on before Apply. Turning on every inbound rule
+            of the group (what 16.0 and 16.0.1 did) turned on all 27 Network Discovery rules,
+            Domain and Public networks included; Windows ships 12 on. Owner rule: Undo never
+            leaves the PC below the Windows default, so it turns on Windows' own default set.
+      RETURN: @{ Ok = [bool]; Names = HashSet[string] (letter case ignored); Reason = [string] or
+            $null }. Never throws: a list that cannot be read, or holds no default rules, is Ok
+            $false with the reason, and the caller turns nothing on.
+    #>
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $texts = $null
+    try { $texts = Get-BastionFirewallDefaultRuleText } catch {
+        return @{ Ok = $false; Names = $names; Reason = [string]$_.Exception.Message }
+    }
+    $seen = 0
+    foreach ($n in @($texts.Keys)) {
+        $r = ConvertFrom-BastionFirewallRuleText -Text ([string]$texts[$n])
+        if ($null -eq $r.Active -or $null -eq $r.Direction) { continue }
+        $seen++
+        if ($r.Active -and $r.Direction -eq "In") { [void]$names.Add([string]$n) }
+    }
+    if ($seen -eq 0) { return @{ Ok = $false; Names = $names; Reason = "Windows' list has no default rules" } }
+    return @{ Ok = $true; Names = $names; Reason = $null }
+}
+
+function Get-BastionLegacyFirewallGroupUndoPlan {
+    <#
+    .SYNOPSIS
+      Which inbound rules of a group Undo turns on when the record names only the group. Pure.
+    .DESCRIPTION
+      Only rules whose Name is in Windows' default-on list (Get-BastionFirewallShippedOnInboundRules),
+      never more. When that list could not be read: none, with the reason.
+      RETURN: @{ Enable = [object[]]; LeftOff = [int]; Reason = [string] or $null }.
+    #>
+    param([object[]]$Inbound, $Shipped)
+    $all = @($Inbound | Where-Object { $_ })
+    if ($null -eq $Shipped -or -not $Shipped.Ok) {
+        $why = if ($Shipped -and $Shipped.Reason) { [string]$Shipped.Reason } else { "no list" }
+        return @{ Enable = @(); LeftOff = $all.Count; Reason = $why }
+    }
+    $on = @($all | Where-Object { $Shipped.Names.Contains([string]$_.Name) })
+    return @{ Enable = $on; LeftOff = ($all.Count - $on.Count); Reason = $null }
+}
+
 # Start type Undo uses for a service whose record has no start type (never weaker than the
 # Windows client default, and never Automatic). TODO (review 4): confirm each client default on a
 # clean Windows Sandbox; Microsoft publishes no client table (see the PR for the sources read).
@@ -448,9 +547,11 @@ function Invoke-UndoHardening {
         }
 
         # Firewall rules: 16.0.2+ records name the exact inbound rules Bastion turned off per group.
-        # A group without an entry comes from a 16.0.1 or earlier file: re-enable its inbound rules
-        # as those versions did (the file cannot say which rules were off before Apply).
+        # A group without an entry comes from a 16.0.1 or earlier file, which cannot say which rules
+        # were on before Apply: only the rules Windows turns on by default are turned on (review 5).
         $ruleRecords = @{}
+        # Windows' default-on inbound rules, read once when a group-only record needs them (review 5).
+        $shippedOn = $null
         foreach ($r in @($undoData.FirewallRulePriors)) {
             if ($r -and $r.Group) { $ruleRecords[([string]$r.Group).ToLowerInvariant()] = @($r.Rules | Where-Object { $_ }) }
         }
@@ -524,8 +625,21 @@ function Invoke-UndoHardening {
                 }
             } else {
                 # A 16.0.1 or earlier record names only the group, so there is no rule to miss.
+                # Review 5: it cannot say which rules were on, so Undo turns on only the rules
+                # Windows itself turns on by default, never the whole group.
                 if ($inbound.Count -eq 0) {
                     [void]$notes.Add(("Firewall group '{0}': Windows has no inbound rules in this group now, so there was nothing to turn back on." -f $g))
+                }
+                if ($null -eq $shippedOn) { $shippedOn = Get-BastionFirewallShippedOnInboundRules }
+                $legacyPlan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $inbound -Shipped $shippedOn
+                if ($inbound.Count -gt 0 -and $legacyPlan.Reason) {
+                    Write-Log ("Undo: firewall defaults list not read ({0}); group {1} left as it is" -f $legacyPlan.Reason, $g) -Level Warning -NoConsole
+                    [void]$failed.Add(("Firewall group '{0}': this undo record is from an older Bastion and does not say which of its rules were on, and Bastion could not read Windows' own list of default firewall rules ({1}). To stay safe it turned none of them on and kept the group in its record, so a later Undo can try again. To turn network discovery on yourself: Settings > Network and internet > Advanced network settings > Advanced sharing settings." -f $g, $legacyPlan.Reason))
+                    $groupFailed = $true
+                    $inbound = @()
+                } elseif ($inbound.Count -gt 0) {
+                    $inbound = @($legacyPlan.Enable)
+                    [void]$notes.Add(("Firewall group '{0}': this undo record is from an older Bastion and does not say which of its rules were on, so Bastion turned on only the {1} rule(s) Windows itself turns on by default and left the other {2} off. To change network discovery: Settings > Network and internet > Advanced network settings > Advanced sharing settings." -f $g, $inbound.Count, $legacyPlan.LeftOff))
                 }
                 foreach ($rule in $inbound) {
                     try {

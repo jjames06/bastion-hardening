@@ -59,6 +59,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
                 )
                 "Network Discovery" = @(
                     [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "True" }
+                    # On in Windows by default (Private networks), but off on this PC before Apply.
+                    [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-Active"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "False" }
                     [PSCustomObject]@{ Name = "NETDIS-LLMNR-Out-UDP"; DisplayName = "Network Discovery (LLMNR-UDP-Out)"; Direction = "Outbound"; Enabled = "True" }
                 )
             }
@@ -120,6 +122,17 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         }
         Mock Set-NetFirewallRule {
             foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } }
+        }
+        # Windows' own list of shipped rules (review 5): only the "-Active" Network Discovery rule
+        # is on by default; NB-Name-In for Public networks is off by default.
+        $script:FakeDefaultsReadable = $true
+        Mock Get-BastionFirewallDefaultRuleText {
+            if (-not $script:FakeDefaultsReadable) { throw "Requested registry access is not allowed." }
+            @{
+                "NETDIS-NB_Name-In-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|Profile=Private|LPort=137|"
+                "NETDIS-NB_Name-In-UDP"        = "v2.33|Action=Allow|Active=FALSE|Dir=In|Protocol=17|Profile=Public|LPort=137|"
+                "RemoteDesktop-UserMode-In-TCP" = "v2.33|Action=Allow|Active=FALSE|Dir=In|Protocol=6|LPort=3389|"
+            }
         }
         Mock Get-NetFirewallProfile {
             foreach ($n in @("Domain", "Private", "Public")) {
@@ -670,7 +683,29 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Set-Content -LiteralPath $script:undoFile -Value $text -Encoding UTF8
         }
 
-        It "restores every 16.0.1 prior it may; other firewall groups fall back to every inbound rule (16.0.1 kept no per-rule record)" {
+        It "review 5: Windows' default list cannot be read: a group-only record turns on nothing, says so, and keeps the group for next time" {
+            $script:Shown.Clear()
+            $script:FakeDefaultsReadable = $false
+            $saved = [System.IO.File]::ReadAllBytes($script:undoFile)
+            try {
+                Invoke-UndoHardening
+            } finally { $script:FakeDefaultsReadable = $true }
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "False"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP-Active").Enabled | Should -Be "False" -Because "with no Windows default list Bastion turns nothing on (fail safe)"
+            $t = Get-ShownText
+            $t | Should -Match "could not read Windows' own list of default firewall rules"
+            $t | Should -Match "Advanced sharing settings"
+            @((Read-BastionUndoData).FirewallGroups) -contains "Network Discovery" | Should -BeTrue -Because "a later Undo can still try"
+            # Put the record and the fake PC back for the next test.
+            [System.IO.File]::WriteAllBytes($script:undoFile, $saved)
+            foreach ($n in @("LanmanServer", "RemoteRegistry", "Spooler")) { $script:FakeServices[$n].StartType = "Disabled" }
+            $script:FakeServices.TermService.StartType = "Manual"
+            $script:FakeDns[7] = @("9.9.9.9", "149.112.112.112")
+            $script:FakeDns[9] = @("9.9.9.9", "149.112.112.112")
+            foreach ($n in @("Domain", "Private", "Public")) { $script:FakeProfiles[$n].Enabled = "True" }
+        }
+
+        It "restores every 16.0.1 prior it may; a group-only firewall record turns on only the rules Windows turns on by default (review 5)" {
             $script:Shown.Clear()
             Invoke-UndoHardening
             Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0.1 record is asked about before YES (review 2, BL1); N keeps using it"
@@ -679,7 +714,9 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "a 16.0 group of remote-access rules is never turned on (review 4, H1c)"
             (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "False"
-            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True" -Because "the 16.0.1 file cannot tell which rules were off; same as 16.0.1 Undo"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "False" -Because "off in Windows by default (Public networks): an older record that names only the group never turns on more than Windows does (review 5)"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP-Active").Enabled | Should -Be "True" -Because "on in Windows by default (Private networks)"
+            Get-ShownText | Should -Match "turned on only the 1 rule\(s\) Windows itself turns on by default"
             (Get-FakeRule "NETDIS-LLMNR-Out-UDP").Enabled | Should -Be "True"
             ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
             @($script:FakeDns[9]).Count | Should -Be 0
