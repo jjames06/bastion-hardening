@@ -46,6 +46,221 @@
 #   No record (or nothing in it): says so, asks nothing, changes nothing.
 #   Does not reinstall Appx/OneDrive or clear browser enterprise policies.
 # -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# We never lower security (16.0.2 review 4, owner rule): no automatic action (Undo, restore,
+# recovery, migration, fallback, error path) leaves the PC less protected than the Windows client
+# default. Undo puts back the customer's own settings, but never below that default. A customer
+# who wants a weaker setting changes it in Windows; Bastion says how and why in plain words.
+# The decisions are small pure functions so tests can check them without touching Windows.
+# -----------------------------------------------------------------------------
+
+# Firewall rule groups that let other computers reach or control this PC. Windows client keeps
+# their inbound rules off until the owner turns the feature on, so Undo never turns them on.
+$script:BastionUndoHeldFirewallGroups = @(
+    "Remote Desktop", "Remote Desktop (WebSocket)",
+    "Windows Remote Management", "Windows Remote Management (Compatibility)",
+    "Remote Assistance",
+    "File and Printer Sharing", "File and Printer Sharing over SMBDirect"
+)
+
+# Start type Undo uses for a service whose record has no start type (never weaker than the
+# Windows client default, and never Automatic). TODO (review 4): confirm each client default on a
+# clean Windows Sandbox; Microsoft publishes no client table (see the PR for the sources read).
+$script:BastionServiceUndoFallbackStartType = @{
+    LanmanServer = "Manual"; CDPSvc = "Manual"; SSDPSRV = "Manual"; upnphost = "Manual"
+    Spooler = "Manual"; bowser = "Manual"; RemoteRegistry = "Disabled"; SharedAccess = "Manual"
+    Fax = "Manual"; XblAuthManager = "Manual"; XblGameSave = "Manual"; XboxNetApiSvc = "Manual"
+    XboxGipSvc = "Manual"; TermService = "Manual"
+}
+
+function Get-BastionStartTypeRank {
+    <# Disabled 0, Manual 1, Automatic 2 (higher means the service can start more easily); -1 for anything else. #>
+    param([string]$StartType)
+    switch -CaseSensitive ($StartType) {
+        "Disabled" { return 0 }
+        "Manual" { return 1 }
+        "Automatic" { return 2 }
+    }
+    return -1
+}
+
+function Test-BastionUndoHeldFirewallGroup {
+    <#
+    .SYNOPSIS
+      True when Undo must leave this firewall group's inbound rules off (remote access or file
+      sharing), whatever the record says. Pure.
+    #>
+    param([string]$Group)
+    foreach ($g in $script:BastionUndoHeldFirewallGroups) {
+        if ([string]::Equals(([string]$Group).Trim(), $g, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Get-BastionFirewallProfileUndoPlan {
+    <#
+    .SYNOPSIS
+      The firewall profile settings Undo writes for one recorded profile. Pure.
+    .DESCRIPTION
+      Owner rule: every profile ends ON (set explicitly, never assumed). Default inbound ends
+      Block when the record says Allow (or anything Bastion does not write); Block and
+      NotConfigured (on this PC's own settings that means the Windows default, Block) are kept.
+      Default outbound is the customer's own setting and is restored as recorded (NotConfigured,
+      the Windows default, when the record holds something else).
+      Windows client default: firewall on for Domain, Private and Public, inbound blocked unless
+      a rule allows it, outbound allowed (Microsoft Learn, "Windows Firewall overview" and "Manage
+      Windows Firewall with the command line", read December 14, 2026).
+    .OUTPUTS
+      @{ Name; Enabled = "True"; DefaultInboundAction; DefaultOutboundAction; Kept = [string[]] }
+      Kept lists, in plain words, what was recorded as weaker and kept safe instead.
+    #>
+    param($Prior)
+    $name = [string]$Prior.Name
+    $in = [string]$Prior.DefaultInboundAction
+    $out = [string]$Prior.DefaultOutboundAction
+    $kept = [System.Collections.Generic.List[string]]::new()
+    if (-not [string]::Equals([string]$Prior.Enabled, "True", [StringComparison]::OrdinalIgnoreCase)) {
+        [void]$kept.Add("the firewall was off")
+    }
+    $inSafe = $in
+    if (@("Block", "NotConfigured") -cnotcontains $in) {
+        $inSafe = "Block"
+        if ([string]::Equals($in, "Allow", [StringComparison]::OrdinalIgnoreCase)) { [void]$kept.Add("incoming connections were allowed by default") }
+    }
+    $outSafe = $out
+    if (@("Allow", "Block", "NotConfigured") -cnotcontains $out) { $outSafe = "NotConfigured" }
+    return @{ Name = $name; Enabled = "True"; DefaultInboundAction = $inSafe; DefaultOutboundAction = $outSafe; Kept = @($kept) }
+}
+
+function Get-BastionFirewallProfilesToForceOn {
+    <#
+    .SYNOPSIS
+      The firewall profiles Undo still has to turn on explicitly. Pure.
+    .DESCRIPTION
+      Owner rule (review 4): whenever Undo touches the firewall, every network type (Domain,
+      Private, Public) ends ON. Profiles restored from the record are already on; every other
+      one (not in the record, from a 16.0.1 or earlier record, or whose restore failed) is
+      returned here. Nothing when the record has no firewall part at all.
+    #>
+    param([string[]]$Restored, [bool]$HasFirewallData)
+    if (-not $HasFirewallData) { return @() }
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($n in @("Domain", "Private", "Public")) {
+        $done = $false
+        foreach ($r in @($Restored)) { if ([string]::Equals(([string]$r).Trim(), $n, [StringComparison]::OrdinalIgnoreCase)) { $done = $true } }
+        if (-not $done) { [void]$out.Add($n) }
+    }
+    return @($out)
+}
+
+function Get-BastionServiceUndoStartType {
+    <#
+    .SYNOPSIS
+      The start type Undo sets for a service Bastion disabled. Pure.
+    .DESCRIPTION
+      A recorded start type is the customer's own setting and is put back (AutomaticDelayedStart
+      as Automatic), except Remote Registry, which is never set to Automatic (Manual instead).
+      With no usable recorded start type, Undo uses $script:BastionServiceUndoFallbackStartType:
+      never weaker than the Windows client default and never Automatic (Remote Registry stays
+      Disabled, its Windows 10 and 11 default). A service Bastion has no fallback for is left
+      as it is.
+    .OUTPUTS
+      @{ StartType = "Automatic"|"Manual"|"Disabled" or $null (leave it); Reason = [string] or $null }
+    #>
+    param([string]$Name, [string]$Recorded)
+    $rec = $Recorded
+    if ([string]::Equals($rec, "AutomaticDelayedStart", [StringComparison]::OrdinalIgnoreCase)) { $rec = "Automatic" }
+    $known = $null
+    foreach ($k in @($script:BastionServiceUndoFallbackStartType.Keys)) {
+        if ([string]::Equals($k, $Name, [StringComparison]::OrdinalIgnoreCase)) { $known = $k; break }
+    }
+    $recRank = -1
+    foreach ($v in @("Automatic", "Manual", "Disabled")) {
+        if ([string]::Equals($rec, $v, [StringComparison]::OrdinalIgnoreCase)) { $rec = $v; $recRank = Get-BastionStartTypeRank -StartType $v }
+    }
+    if ($recRank -ge 0) {
+        if ($known -eq "RemoteRegistry" -and $rec -eq "Automatic") {
+            return @{ StartType = "Manual"; Reason = "Remote Registry lets other computers read and change this PC's settings, so Bastion never sets it to start automatically; it was set to Manual." }
+        }
+        if ($known -eq "TermService" -and $rec -eq "Automatic") {
+            return @{ StartType = "Manual"; Reason = "Remote Desktop Services lets other computers sign in to this PC, so Undo never sets it to start automatically; it was set to Manual." }
+        }
+        return @{ StartType = $rec; Reason = $null }
+    }
+    if ($null -eq $known) {
+        return @{ StartType = $null; Reason = ("the record did not say how service {0} was set before Apply, so Undo left it as it is." -f $Name) }
+    }
+    $fallback = [string]$script:BastionServiceUndoFallbackStartType[$known]
+    return @{ StartType = $fallback; Reason = ("the record did not say how service {0} was set before Apply, so Undo set it to {1} (never weaker than the Windows default)." -f $Name, $fallback) }
+}
+
+function Get-BastionRdpUndoPlan {
+    <#
+    .SYNOPSIS
+      What Undo does with Remote Desktop. Pure.
+    .DESCRIPTION
+      Owner rule: Undo and Recovery never turn Remote Desktop on and never start Remote Desktop
+      Services automatically. Remote Desktop is off by default on Windows client
+      (fDenyTSConnections 1). So Undo always writes 1 (off), and sets TermService to the recorded
+      start type, but never above Manual (Manual when the record does not say). WasOn says the
+      record shows Remote Desktop was on before Apply, so the customer is told how to turn it back
+      on themselves.
+    .OUTPUTS
+      @{ Deny = 1; StartType = "Manual"|"Disabled"; WasOn = [bool] }
+    #>
+    param($Prior)
+    $deny = ""; $st = ""
+    try { $deny = [string]$Prior.fDenyTSConnections } catch { $deny = "" }   # unreadable: not "was on"
+    try { $st = [string]$Prior.ServiceStartType } catch { $st = "" }   # unreadable: Manual
+    $start = "Manual"
+    if ([string]::Equals($st, "Disabled", [StringComparison]::OrdinalIgnoreCase)) { $start = "Disabled" }
+    return @{ Deny = 1; StartType = $start; WasOn = [string]::Equals($deny, "0", [StringComparison]::Ordinal) }
+}
+
+function Get-BastionRdpKeptOffText {
+    <# Plain words for a customer whose record shows Remote Desktop was on before Apply. #>
+    return "Remote Desktop was on before Apply. Bastion leaves it off, because it lets other computers sign in to this PC. If you used it, turn it back on yourself: Settings > System > Remote Desktop. Only give Remote Desktop access to accounts you trust, with strong passwords."
+}
+
+function Get-BastionHeldFirewallGroupsText {
+    <# Plain words for firewall groups Undo left off (remote access and file sharing). #>
+    param([string[]]$Groups)
+    return ("Bastion left these firewall rules off: {0}. They let other computers reach or control this PC, and Windows keeps them off until you turn the feature on. To turn one on yourself: Remote Desktop: Settings > System > Remote Desktop. File and printer sharing: Settings > Network and internet > Advanced network settings > Advanced sharing settings. Remote Assistance: press Start, type 'Allow Remote Assistance', and tick the box. Windows Remote Management: only if you know you need it, an administrator runs 'winrm quickconfig'." -f (@($Groups) -join ", "))
+}
+
+function Copy-BastionUndoRemainingRecord {
+    <#
+    .SYNOPSIS
+      What is still to restore at the start of Undo: the whole record, as a fresh hashtable that
+      Undo takes each part out of once it is restored (written back on Ctrl+C or an error, so a
+      later Undo resumes). Pure (in memory).
+    .DESCRIPTION
+      Review 4: a plaintext RdpHostPrior from an intermediate build is never carried into the
+      DPAPI record any more (it is untrusted; Undo never turns Remote Desktop on anyway). Every
+      part left here is still decided by the never-lower functions above when Undo resumes.
+    #>
+    param($UndoData)
+    $remaining = @{
+        Timestamp = $UndoData.Timestamp
+        DisabledServices = [System.Collections.Generic.List[object]]::new()
+        FirewallGroups = [System.Collections.Generic.List[string]]::new()
+        FirewallRulePriors = [System.Collections.Generic.List[object]]::new()
+        FirewallProfilePriors = [System.Collections.Generic.List[object]]::new()
+        ApplyAccount = [string]$UndoData.ApplyAccount
+        DnsAccount = (Get-BastionUndoPartAccount -UndoData $UndoData -Part Dns)
+        RdpAccount = (Get-BastionUndoPartAccount -UndoData $UndoData -Part Rdp)
+    }
+    foreach ($e in @($UndoData.DisabledServices | Where-Object { $_ })) { [void]$remaining.DisabledServices.Add($e) }
+    foreach ($g in @($UndoData.FirewallGroups | Where-Object { $_ })) { [void]$remaining.FirewallGroups.Add([string]$g) }
+    foreach ($r in @($UndoData.FirewallRulePriors | Where-Object { $_ })) { [void]$remaining.FirewallRulePriors.Add($r) }
+    foreach ($p in @($UndoData.FirewallProfilePriors | Where-Object { $_ })) { [void]$remaining.FirewallProfilePriors.Add($p) }
+    if ($UndoData.DnsSnapshotProtected) { $remaining.DnsSnapshotProtected = [string]$UndoData.DnsSnapshotProtected }
+    if ($UndoData.RdpHostLocked -and $UndoData.RdpHostPriorProtected) {
+        $remaining.RdpHostPriorProtected = [string]$UndoData.RdpHostPriorProtected
+    }
+    return $remaining
+}
+
 function Test-BastionUndoRecordHasWork {
     <#
     .SYNOPSIS
@@ -57,7 +272,8 @@ function Test-BastionUndoRecordHasWork {
     if (@($UndoData.FirewallGroups | Where-Object { $_ }).Count -gt 0) { return $true }
     if (@($UndoData.FirewallProfilePriors | Where-Object { $_ }).Count -gt 0) { return $true }
     if (Test-BastionUndoHasDnsSnapshot -UndoData $UndoData) { return $true }
-    if ($UndoData.RdpHostLocked -and ($UndoData.RdpHostPriorProtected -or $UndoData.RdpHostPrior)) { return $true }
+    # A plaintext Remote Desktop prior (intermediate builds) is not used (review 4).
+    if ($UndoData.RdpHostLocked -and $UndoData.RdpHostPriorProtected) { return $true }
     return $false
 }
 
@@ -79,21 +295,26 @@ function Show-BastionUndoPreview {
         $more = $(if ($svc.Count -gt 12) { (" and {0} more" -f ($svc.Count - 12)) } else { "" })
         Write-Host ("    Services, back to their start type: {0}{1}" -f ($list -join ", "), $more) -ForegroundColor White
     }
-    $groups = @(@($UndoData.FirewallGroups) | Where-Object { $_ })
+    $allGroups = @(@($UndoData.FirewallGroups) | Where-Object { $_ })
+    $groups = @($allGroups | Where-Object { -not (Test-BastionUndoHeldFirewallGroup -Group ([string]$_)) })
+    $held = @($allGroups | Where-Object { Test-BastionUndoHeldFirewallGroup -Group ([string]$_) })
     if ($groups.Count -gt 0) {
         $any = $true
         Write-Host ("    Incoming firewall rules turned back on, in: {0}" -f ($groups -join ", ")) -ForegroundColor White
     }
+    if ($held.Count -gt 0) {
+        Write-Host ("    Stays off (remote access and file sharing; you can turn them on yourself): {0}" -f ($held -join ", ")) -ForegroundColor White
+    }
     if (@(@($UndoData.FirewallProfilePriors) | Where-Object { $_ }).Count -gt 0) {
         $any = $true
-        Write-Host "    Windows Firewall settings for each network type" -ForegroundColor White
+        Write-Host "    Windows Firewall settings for each network type (the firewall itself always stays on)" -ForegroundColor White
     }
     $hasDns = $false
     if ($UndoData.PSObject.Properties['DnsSnapshotProtected'] -or $UndoData.PSObject.Properties['DnsSnapshot']) { $hasDns = [bool]$UndoData.DnsSnapshotProtected -or [bool]$UndoData.DnsSnapshot }
     if ($hasDns) { $any = $true; Write-Host "    DNS servers of your network adapters" -ForegroundColor White }
     $hasRdp = $false
-    if ($UndoData.PSObject.Properties['RdpHostPriorProtected'] -or $UndoData.PSObject.Properties['RdpHostPrior']) { $hasRdp = [bool]$UndoData.RdpHostPriorProtected -or [bool]$UndoData.RdpHostPrior }
-    if ($hasRdp) { $any = $true; Write-Host "    Remote Desktop on this PC (allowed or not, and its service)" -ForegroundColor White }
+    if ($UndoData.PSObject.Properties['RdpHostPriorProtected']) { $hasRdp = [bool]$UndoData.RdpHostPriorProtected }
+    if ($hasRdp) { $any = $true; Write-Host "    Remote Desktop Services start type (Remote Desktop itself stays off)" -ForegroundColor White }
     if (-not $any) { Write-Host "    (nothing Bastion can put back automatically)" -ForegroundColor DarkGray }
     $ts = ""
     if ($UndoData.PSObject.Properties['Timestamp']) { $ts = [string]$UndoData.Timestamp }
@@ -108,12 +329,14 @@ function Invoke-UndoHardening {
     Write-Host "  Will try to restore what Bastion recorded:" -ForegroundColor White
     Write-UxBullets -Items @(
         "Services Bastion disabled (Print Spooler included), to their recorded start type"
-        "Firewall inbound rules Bastion turned off, and the firewall profile defaults"
+        "Firewall inbound rules Bastion turned off, and the firewall profile defaults (the firewall stays on)"
         "Prior DNS (if Apply stored a snapshot)"
-        "Remote Desktop host settings (if RdpHostLock ran)"
+        "Remote Desktop Services start type (if RdpHostLock ran); Remote Desktop itself stays off"
     )
     Write-Host ""
     Write-Host "  Will NOT: reinstall Appx/OneDrive, or reverse every registry tweak." -ForegroundColor DarkGray
+    Write-Host "  Never: turn the firewall off, allow incoming connections by default, or turn on Remote Desktop," -ForegroundColor DarkGray
+    Write-Host "  remote management or file sharing. Bastion never leaves your PC less protected than Windows does." -ForegroundColor DarkGray
     Write-Host ""
     # A damaged undo record must not be guessed at: stop before asking for YES, change nothing.
     $undoState = Read-BastionUndoRecordState
@@ -164,37 +387,9 @@ function Invoke-UndoHardening {
     # an older record would also reverse changes they made themselves.
     Show-BastionUndoPreview -UndoData $undoData
 
-    # Defence in depth (16.0.2 review 3): a record that would turn Windows Firewall OFF, or let
-    # inbound connections in by default, is rare for a real "before" state (Windows ships with it
-    # on and inbound blocked, and Microsoft recommends against turning it off: "Manage Windows
-    # Firewall with the command line", learn.microsoft.com, read December 14, 2026) and dangerous
-    # if the record was planted. So Undo says so plainly and asks; the safe answer is the default.
-    $keepFirewallOn = @{}
-    $riskyProfiles = @(@($undoData.FirewallProfilePriors | Where-Object { $_ }) | Where-Object {
-            ([string]$_.Enabled -eq "False") -or ([string]$_.DefaultInboundAction -eq "Allow") })
-    if ($riskyProfiles.Count -gt 0) {
-        Write-Host ""
-        Write-Host "  Important: this undo record says Windows Firewall was less protective before Apply:" -ForegroundColor Yellow
-        foreach ($rp in $riskyProfiles) {
-            $what = @()
-            if ([string]$rp.Enabled -eq "False") { $what += "the firewall was OFF" }
-            if ([string]$rp.DefaultInboundAction -eq "Allow") { $what += "inbound connections were allowed by default" }
-            Write-Host ("    - {0} networks: {1}" -f $rp.Name, ($what -join " and ")) -ForegroundColor Yellow
-        }
-        Write-Host "  Putting that back would leave this PC open to other devices on those networks. That is rarely" -ForegroundColor White
-        Write-Host "  what people want, and it is what a harmful program would want an undo record to say." -ForegroundColor White
-        Write-Host "  Type OFF to put the firewall back exactly as recorded." -ForegroundColor White
-        Write-Host "  Press Enter (recommended) to keep Windows Firewall ON with inbound blocked for those networks;" -ForegroundColor White
-        Write-Host "  everything else Undo restores is not affected." -ForegroundColor White
-        $fwAnswer = ""
-        try { $fwAnswer = [string](Read-Host "  Type OFF, or press Enter to keep the firewall on") } catch { $fwAnswer = "" }
-        if ($fwAnswer.Trim() -cne "OFF") {
-            foreach ($rp in $riskyProfiles) { $keepFirewallOn[[string]$rp.Name] = $true }
-            Write-Host "  Windows Firewall stays on with inbound blocked for those networks." -ForegroundColor Green
-        } else {
-            Write-Log "Owner typed OFF: Undo puts the firewall profiles back exactly as recorded" -Level Warning -NoConsole
-        }
-    }
+    # We never lower security (16.0.2 review 4, owner rule): the review 3 question that let the
+    # owner put the firewall back off is gone. Every firewall profile ends ON with inbound blocked when the record says otherwise
+    # (Get-BastionFirewallProfileUndoPlan); Remote Desktop and remote-access rules stay off.
     if (-not (Read-ConfirmYes -Prompt "  Type YES to attempt Undo")) { return }
 
     $restored = 0
@@ -205,30 +400,9 @@ function Invoke-UndoHardening {
     # What is still to restore. It starts as the whole record and each part is taken out once it
     # is restored. The finally block below writes back only what is left, so Ctrl+C (or an error)
     # part way through never leaves restored parts in the record (16.0.2 review 2, S4).
-    $remaining = @{
-        Timestamp = $undoData.Timestamp
-        DisabledServices = [System.Collections.Generic.List[object]]::new()
-        FirewallGroups = [System.Collections.Generic.List[string]]::new()
-        FirewallRulePriors = [System.Collections.Generic.List[object]]::new()
-        FirewallProfilePriors = [System.Collections.Generic.List[object]]::new()
-        ApplyAccount = [string]$undoData.ApplyAccount
-        DnsAccount = (Get-BastionUndoPartAccount -UndoData $undoData -Part Dns)
-        RdpAccount = (Get-BastionUndoPartAccount -UndoData $undoData -Part Rdp)
-    }
-    foreach ($e in @($undoData.DisabledServices | Where-Object { $_ })) { [void]$remaining.DisabledServices.Add($e) }
-    foreach ($g in @($undoData.FirewallGroups | Where-Object { $_ })) { [void]$remaining.FirewallGroups.Add([string]$g) }
-    foreach ($r in @($undoData.FirewallRulePriors | Where-Object { $_ })) { [void]$remaining.FirewallRulePriors.Add($r) }
-    foreach ($p in @($undoData.FirewallProfilePriors | Where-Object { $_ })) { [void]$remaining.FirewallProfilePriors.Add($p) }
-    if ($undoData.DnsSnapshotProtected) { $remaining.DnsSnapshotProtected = [string]$undoData.DnsSnapshotProtected }
-    if ($undoData.RdpHostLocked) {
-        if ($undoData.RdpHostPriorProtected) {
-            $remaining.RdpHostPriorProtected = [string]$undoData.RdpHostPriorProtected
-        } elseif ($undoData.RdpHostPrior) {
-            # A plaintext prior from an intermediate build: kept DPAPI-only if Undo stops before it.
-            $legacyRdp = Protect-BastionBlob -PlainText ($undoData.RdpHostPrior | ConvertTo-Json -Depth 6 -Compress)
-            if ($legacyRdp) { $remaining.RdpHostPriorProtected = $legacyRdp; $remaining.RdpAccount = Get-BastionCurrentAccountName }
-        }
-    }
+    $remaining = Copy-BastionUndoRemainingRecord -UndoData $undoData
+    # Remote-access firewall groups Undo left off (listed once at the end).
+    $heldGroups = [System.Collections.Generic.List[string]]::new()
     $finished = $false
     $done = $null
     try {
@@ -244,9 +418,14 @@ function Invoke-UndoHardening {
                 [void]$remaining.DisabledServices.Remove($entry)
                 continue
             }
-            $st = if ($entry.Original) { [string]$entry.Original } else { "Manual" }
-            if ($st -eq "AutomaticDelayedStart") { $st = "Automatic" }
-            if ($st -notin @("Automatic","Manual","Disabled")) { $st = "Manual" }
+            # Never weaker than the Windows default when the record does not say (review 4, L3).
+            $svcPlan = Get-BastionServiceUndoStartType -Name $name -Recorded ([string]$entry.Original)
+            if ($svcPlan.Reason) { [void]$notes.Add(("Service {0}: {1}" -f $name, $svcPlan.Reason)) }
+            if (-not $svcPlan.StartType) {
+                [void]$remaining.DisabledServices.Remove($entry)
+                continue
+            }
+            $st = [string]$svcPlan.StartType
             try {
                 Set-Service -Name $name -StartupType $st -ErrorAction Stop
                 $restored++
@@ -278,6 +457,14 @@ function Invoke-UndoHardening {
         foreach ($g in @($undoData.FirewallGroups)) {
             if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
             $gk = ([string]$g).ToLowerInvariant()
+            # Remote access and file sharing stay off, in 16.0 and 16.0.2 records alike (review 4,
+            # owner rule): taken out of the record and listed once, with how to turn them on.
+            if (Test-BastionUndoHeldFirewallGroup -Group ([string]$g)) {
+                [void]$heldGroups.Add([string]$g)
+                foreach ($old in @($remaining.FirewallRulePriors | Where-Object { $_ -and ([string]$_.Group).ToLowerInvariant() -eq $gk })) { [void]$remaining.FirewallRulePriors.Remove($old) }
+                foreach ($old in @($remaining.FirewallGroups | Where-Object { ([string]$_).ToLowerInvariant() -eq $gk })) { [void]$remaining.FirewallGroups.Remove($old) }
+                continue
+            }
             $isRecorded = $ruleRecords.ContainsKey($gk)
             # Read the group's rules with errors on (review 2, S3): a read that fails is reported and
             # the group stays recorded. "No rules found" is not a read failure; it is handled below.
@@ -360,30 +547,49 @@ function Invoke-UndoHardening {
             }
         }
 
+        if ($heldGroups.Count -gt 0) {
+            [void]$notes.Add((Get-BastionHeldFirewallGroupsText -Groups @($heldGroups)))
+        }
         if ($gone.Count -gt 0) {
             [void]$notes.Add(("Windows no longer has these firewall rules, so there was nothing to turn back on; Bastion took them out of its undo record: {0}." -f ($gone -join ", ")))
         }
 
         # Firewall profiles (on, default inbound, default outbound), recorded by 16.0.2 and later.
         $profilePriors = @($undoData.FirewallProfilePriors | Where-Object { $_ })
+        $fwRestored = [System.Collections.Generic.List[string]]::new()
         foreach ($fp in $profilePriors) {
-            if ($keepFirewallOn.ContainsKey([string]$fp.Name)) {
-                # The owner chose to keep it on: nothing to do, and nothing left to undo for it.
-                [void]$remaining.FirewallProfilePriors.Remove($fp)
-                [void]$notes.Add(("Windows Firewall for {0} networks was kept on with inbound blocked, as you chose. To change it: Windows Security > Firewall and network protection." -f $fp.Name))
-                continue
-            }
+            # Owner rule (review 4): every profile ends ON, set explicitly; inbound ends Block when
+            # the record says Allow; outbound as recorded (Get-BastionFirewallProfileUndoPlan).
+            $fwPlan = Get-BastionFirewallProfileUndoPlan -Prior $fp
             try {
-                Set-NetFirewallProfile -Name ([string]$fp.Name) -Enabled ([string]$fp.Enabled) -DefaultInboundAction ([string]$fp.DefaultInboundAction) -DefaultOutboundAction ([string]$fp.DefaultOutboundAction) -ErrorAction Stop
+                Set-NetFirewallProfile -Name $fwPlan.Name -Enabled $fwPlan.Enabled -DefaultInboundAction $fwPlan.DefaultInboundAction -DefaultOutboundAction $fwPlan.DefaultOutboundAction -ErrorAction Stop
+                [void]$fwRestored.Add([string]$fwPlan.Name)
                 $restored++
                 [void]$remaining.FirewallProfilePriors.Remove($fp)
-                Write-Status ("Firewall profile {0} restored (on: {1}, inbound: {2}, outbound: {3})" -f $fp.Name, $fp.Enabled, $fp.DefaultInboundAction, $fp.DefaultOutboundAction) "Applied"
+                Write-Status ("Firewall profile {0} restored (on: {1}, inbound: {2}, outbound: {3})" -f $fwPlan.Name, $fwPlan.Enabled, $fwPlan.DefaultInboundAction, $fwPlan.DefaultOutboundAction) "Applied"
+                if (@($fwPlan.Kept).Count -gt 0) {
+                    [void]$notes.Add(("Windows Firewall for {0} networks: the record says {1} before Apply. Bastion kept the firewall on and blocking incoming connections, because Bastion never leaves your PC less protected than Windows does by default. If you really need it changed, do it yourself: Windows Security > Firewall and network protection." -f $fwPlan.Name, (@($fwPlan.Kept) -join " and ")))
+                }
             } catch {
                 [void]$failed.Add(("Firewall profile {0}: {1}" -f $fp.Name, $_.Exception.Message))
             }
         }
-        if ($profilePriors.Count -eq 0 -and @($undoData.FirewallGroups | Where-Object { $_ }).Count -gt 0) {
-            [void]$notes.Add("The Bastion version that ran Apply did not record the firewall profile settings, so Windows Firewall stays on with inbound connections blocked by default. To change that: Windows Security > Firewall and network protection.")
+        # Every network type ends ON, set explicitly, whenever Undo touches the firewall (review 4,
+        # owner rule): an older record (16.0.1 or earlier) has no profile settings at all, and a
+        # record may name only some profiles. Those not restored above are turned on here.
+        $fwHasData = ($profilePriors.Count -gt 0) -or (@($undoData.FirewallGroups | Where-Object { $_ }).Count -gt 0)
+        $fwMissing = @(Get-BastionFirewallProfilesToForceOn -Restored @($fwRestored) -HasFirewallData $fwHasData)
+        if ($fwMissing.Count -gt 0) {
+            try {
+                Set-NetFirewallProfile -Name $fwMissing -Enabled "True" -ErrorAction Stop
+                if ($profilePriors.Count -eq 0) {
+                    [void]$notes.Add("The Bastion version that ran Apply did not record the firewall profile settings, so Bastion made sure Windows Firewall is on for every network type. Incoming connections stay blocked unless a rule allows them.")
+                } else {
+                    [void]$notes.Add(("The undo record had no firewall settings for {0} networks, so Bastion made sure Windows Firewall is on for them." -f ($fwMissing -join ", ")))
+                }
+            } catch {
+                [void]$failed.Add(("Windows Firewall: Bastion could not make sure it is on for {0} networks ({1}). Check it in Windows Security > Firewall and network protection." -f ($fwMissing -join ", "), $_.Exception.Message))
+            }
         }
 
         # DNS: the encrypted snapshot. Adapters that fail stay recorded; another account's blob stays as it is.
@@ -413,33 +619,27 @@ function Invoke-UndoHardening {
         if ($undoData.RdpHostLocked) {
             $prior = Get-BastionRdpHostPriorFromUndo -UndoData $undoData
             if ($prior) {
-                Write-Host "  [RDP host] Restoring prior system RDP / TermService state..." -ForegroundColor Cyan
+                # Owner rule (review 4): Undo never turns Remote Desktop on and never starts its
+                # service. It stays off (1, the Windows default); TermService at most Manual.
+                $rdpPlan = Get-BastionRdpUndoPlan -Prior $prior
+                Write-Host "  [RDP host] Remote Desktop stays off; setting its service start type..." -ForegroundColor Cyan
                 try {
-                    # Empty means Windows did not say before Apply: keep Remote Desktop denied (1), the
-                    # Windows default. [int] of an empty value is 0, which would have turned it on.
-                    $deny = 1
-                    if ([string]$prior.fDenyTSConnections -eq "0") { $deny = 0 }
                     $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
-                    Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $deny -Type DWord -Force -ErrorAction Stop
-                    Write-Status ("fDenyTSConnections restored to {0}" -f $deny) "Applied"
-                    $st = "Manual"
-                    try { $st = [string]$prior.ServiceStartType } catch {}
-                    if ($st -notin @("Automatic","Manual","Disabled")) { $st = "Manual" }
-                    Set-Service -Name TermService -StartupType $st -ErrorAction Stop
-                    if ($deny -eq 0 -and $st -eq "Automatic") {
-                        try { Start-Service -Name TermService -ErrorAction Stop } catch {
-                            Write-Status ("Remote Desktop Services is set to Automatic but did not start now ({0}); it starts after a restart." -f $_.Exception.Message) "Warn"
-                        }
-                    }
-                    Write-Status ("TermService start type restored to {0}" -f $st) "Applied"
+                    Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $rdpPlan.Deny -Type DWord -Force -ErrorAction Stop
+                    Set-Service -Name TermService -StartupType $rdpPlan.StartType -ErrorAction Stop
+                    Write-Status ("Remote Desktop kept off; Remote Desktop Services start type {0}" -f $rdpPlan.StartType) "Applied"
                     $restored++
                     [void]$remaining.Remove("RdpHostPriorProtected")
+                    if ($rdpPlan.WasOn) { [void]$notes.Add((Get-BastionRdpKeptOffText)) }
                 } catch {
                     [void]$failed.Add(("Remote Desktop host: {0}" -f $_.Exception.Message))
                 }
             } elseif ($undoData.RdpHostPriorProtected) {
                 [void]$failed.Add("Remote Desktop settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access." -Part Rdp))
                 Write-Host "  [RDP host] Remote Desktop was not changed." -ForegroundColor Yellow
+            } elseif ($undoData.RdpHostPrior) {
+                # A plaintext record from an intermediate build is not trusted (review 4).
+                [void]$notes.Add("This undo record kept the Remote Desktop settings without protection, so Bastion did not use them. Remote Desktop stays off. If you used it, turn it on yourself: Settings > System > Remote Desktop.")
             }
         }
         $finished = $true

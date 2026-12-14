@@ -264,7 +264,7 @@ Describe "Undo: an undo record from 16.0 or 16.0.1" {
         $script:ShownAtYes | Should -Match "Undo will put back what Bastion recorded before Apply"
         $script:ShownAtYes | Should -Match ([regex]::Escape("Spooler (Automatic)"))
         $script:ShownAtYes | Should -Match "DNS servers of your network adapters"
-        $script:ShownAtYes | Should -Match "Remote Desktop on this PC"
+        $script:ShownAtYes | Should -Match "Remote Desktop Services start type \(Remote Desktop itself stays off\)"
         $script:ShownAtYes | Should -Match "If you changed any of these yourself since then, Undo changes them back"
     }
 

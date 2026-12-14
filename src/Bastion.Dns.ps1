@@ -752,9 +752,10 @@ function Invoke-BastionDnsSectionApply {
                     $undoTrack.RdpHostLocked = $true
                     if ($prior.RdpHostPriorProtected) {
                         $undoTrack.RdpHostPriorProtected = $prior.RdpHostPriorProtected
-                    } elseif ($prior.RdpHostPrior) {
-                        $undoTrack.RdpHostPrior = $prior.RdpHostPrior
                     }
+                    # A plaintext RdpHostPrior (intermediate builds) is untrusted: it is never
+                    # passed on, so Save-UndoData can never wrap it into the protected record
+                    # (16.0.2 review 4).
                 }
                 if ($prior.SectionsRun) {
                     $sr = [System.Collections.Generic.List[string]]::new()

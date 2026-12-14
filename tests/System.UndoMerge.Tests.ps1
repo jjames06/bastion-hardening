@@ -195,20 +195,27 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
-        It "Undo restores services, firewall rules (one by one), DNS and RDP host from before the first Apply" {
+        It "Undo restores services, firewall rules (one by one) and DNS from before the first Apply; remote access stays off (review 4)" {
+            $script:Shown.Clear()
             Invoke-UndoHardening
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
             $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             $script:FakeServices.Fax.StartType | Should -Be "Disabled"
-            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "Undo never turns remote-access rules on (review 4)"
             (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "False" -Because "it was off before Bastion ran"
             (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
             ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
             @($script:FakeDns[9]).Count | Should -Be 0
-            $script:FakeTs.fDenyTSConnections | Should -Be 0
-            $script:FakeServices.TermService.StartType | Should -Be "Automatic"
-            $script:FakeServices.TermService.Status | Should -Be "Running"
+            $script:FakeTs.fDenyTSConnections | Should -Be 1 -Because "Undo never turns Remote Desktop on (review 4)"
+            $script:FakeServices.TermService.StartType | Should -Be "Manual" -Because "never above Manual"
+            $script:FakeServices.TermService.Status | Should -Be "Stopped" -Because "Undo never starts Remote Desktop Services"
+            Should -Invoke Start-Service -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "TermService" }
+            $text = Get-ShownText
+            $text | Should -Match ([regex]::Escape("Remote Desktop was on before Apply. Bastion leaves it off"))
+            $text | Should -Match ([regex]::Escape("Settings > System > Remote Desktop"))
+            $text | Should -Match ([regex]::Escape("Bastion left these firewall rules off: Remote Desktop"))
+            foreach ($n in @("Domain", "Private", "Public")) { $script:FakeProfiles[$n].Enabled | Should -Be "True" }
             $script:FakeProfiles.Public.DefaultInboundAction | Should -Be "NotConfigured" -Because "Undo puts the firewall profile defaults back"
             $script:FakeProfiles.Private.DefaultOutboundAction | Should -Be "NotConfigured"
             Assert-BastionNoSystemChange -Except $script:Expected
@@ -364,7 +371,9 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeServices.LanmanServer.StartType | Should -Be "Manual"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
-            $script:FakeTs.fDenyTSConnections | Should -Be 0
+            $script:FakeTs.fDenyTSConnections | Should -Be 1 -Because "a resumed Undo never turns Remote Desktop on either (review 4)"
+            $script:FakeServices.TermService.StartType | Should -Be "Manual"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "a resumed Undo keeps remote-access rules off"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
@@ -381,8 +390,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Invoke-UndoHardening
             $text = Get-ShownText
             $text | Should -Match ([regex]::Escape("Windows no longer has these firewall rules, so there was nothing to turn back on; Bastion took them out of its undo record:"))
-            $text | Should -Match ([regex]::Escape("'Remote Desktop - User Mode (TCP-In)' (Remote Desktop)"))
             $text | Should -Match ([regex]::Escape("'Network Discovery (NB-Name-In)' (Network Discovery)"))
+            $text | Should -Match ([regex]::Escape("Bastion left these firewall rules off: Remote Desktop")) -Because "remote access is held off before Windows is even asked (review 4)"
             $text | Should -Not -Match "Windows no longer has this rule"
             $u = Read-BastionUndoData
             if ($u) {
@@ -397,49 +406,67 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
-        It "review 3: Undo that would turn the firewall OFF asks first; Enter keeps it on, the rest of Undo still runs" {
+        It "review 4: a record that says the firewall was OFF with inbound allowed: Undo turns it ON and blocking, without asking, and says how to change it" {
             $script:FakeProfiles.Public.Enabled = "False"
             $script:FakeProfiles.Public.DefaultInboundAction = "Allow"
+            $script:FakeProfiles.Public.DefaultOutboundAction = "Block"
             Invoke-ApplyHardening -SkipRestorePrompt
             $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because ("Apply turns the firewall on. Apply showed: " + (Get-ShownText) + " Failures: " + (@($script:ApplyFailures) -join " | "))
-            Mock Read-Host { "" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
+            $script:Shown.Clear()
+            Mock Read-Host { "OFF" }
             Invoke-UndoHardening
-            Should -Invoke Read-Host -ParameterFilter { [string]$Prompt -like "*Type OFF*" } -Times 1 -Exactly
-            $text = Get-ShownText
-            $text | Should -Match ([regex]::Escape("Public networks: the firewall was OFF and inbound connections were allowed by default"))
-            $text | Should -Match "Windows Firewall stays on with inbound blocked for those networks"
+            Should -Invoke Read-Host -Times 0 -Exactly -Scope It -Because "the review 3 'type OFF' question is gone (owner rule)"
             $script:FakeProfiles.Public.Enabled | Should -Be "True"
             $script:FakeProfiles.Public.DefaultInboundAction | Should -Be "Block"
+            $script:FakeProfiles.Public.DefaultOutboundAction | Should -Be "Block" -Because "outbound is the customer's own setting, restored as recorded"
             $script:FakeProfiles.Private.DefaultInboundAction | Should -Be "NotConfigured" -Because "the other profiles are restored as recorded"
+            foreach ($n in @("Domain", "Private")) { $script:FakeProfiles[$n].Enabled | Should -Be "True" }
+            Should -Invoke Set-NetFirewallProfile -Times 0 -Exactly -Scope It -ParameterFilter { [string]$Enabled -eq "False" }
+            Should -Invoke Set-NetFirewallProfile -Times 0 -Exactly -Scope It -ParameterFilter { [string]$DefaultInboundAction -eq "Allow" }
+            $text = Get-ShownText
+            $text | Should -Match ([regex]::Escape("Windows Firewall for Public networks: the record says the firewall was off and incoming connections were allowed by default before Apply. Bastion kept the firewall on"))
+            $text | Should -Match ([regex]::Escape("Windows Security > Firewall and network protection"))
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic" -Because "the rest of Undo still ran"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
-        It "review 3: typing OFF puts the firewall back exactly as recorded" {
-            $script:FakeProfiles.Public.Enabled = "False"
-            Invoke-ApplyHardening -SkipRestorePrompt
-            $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because ("Apply turns the firewall on. Apply showed: " + (Get-ShownText))
-            Mock Read-Host { "OFF" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
+        It "review 4: a 16.0 or 16.0.1 record with no firewall profile settings still sets the firewall ON for every network type" {
+            foreach ($n in @("Domain", "Private", "Public")) { $script:FakeProfiles[$n].Enabled = "False" }
+            $rec = @{ Timestamp = "t"; ScriptVersion = "16.0.1"; SectionsRun = @("Firewall"); DisabledServices = @(); FirewallGroups = @("Network Discovery") }
+            Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($rec | ConvertTo-Json -Depth 5)
             Invoke-UndoHardening
-            Should -Invoke Read-Host -ParameterFilter { [string]$Prompt -like "*Type OFF*" } -Times 1 -Exactly
-            $script:FakeProfiles.Public.Enabled | Should -Be "False"
+            foreach ($n in @("Domain", "Private", "Public")) { $script:FakeProfiles[$n].Enabled | Should -Be "True" }
+            Get-ShownText | Should -Match "made sure Windows Firewall is on for every network type"
             Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "review 4 (L3): a service with no recorded start type is never set above its safe value; Remote Registry stays Disabled" {
+            $script:FakeServices.RemoteRegistry.StartType = "Disabled"
+            $script:FakeServices.LanmanServer.StartType = "Disabled"
+            $rec = @{ Timestamp = "t"; ScriptVersion = $script:Config.ScriptVersion; SectionsRun = @("HighRiskServices"); ApplyAccount = (Get-BastionCurrentAccountName)
+                DisabledServices = @(@{ Name = "RemoteRegistry"; Original = "" }, @{ Name = "LanmanServer"; Original = $null }); FirewallGroups = @() }
+            Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($rec | ConvertTo-Json -Depth 5)
+            Invoke-UndoHardening
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled"
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Manual"
+            Should -Invoke Set-Service -Times 0 -Exactly -Scope It -ParameterFilter { [string]$StartupType -eq "Automatic" }
+            Get-ShownText | Should -Match "never weaker than the Windows default"
         }
 
         It "S3: a firewall group whose rules cannot be read is listed with the reason and kept" {
             Invoke-ApplyHardening -SkipRestorePrompt
             Mock Get-NetFirewallRule {
                 $g = [string]@($DisplayGroup)[0]
-                if ($g -eq "Remote Desktop") { throw "The RPC server is unavailable (test)" }
+                if ($g -eq "Network Discovery") { throw "The RPC server is unavailable (test)" }
                 if ($script:FakeRules.ContainsKey($g)) { return $script:FakeRules[$g] }
                 return @()
             }
             Invoke-UndoHardening
-            Get-ShownText | Should -Match ([regex]::Escape("Firewall group 'Remote Desktop': Bastion could not read its rules (The RPC server is unavailable (test))"))
-            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "nothing was guessed"
+            Get-ShownText | Should -Match ([regex]::Escape("Firewall group 'Network Discovery': Bastion could not read its rules (The RPC server is unavailable (test))"))
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "False" -Because "nothing was guessed"
             $u = Read-BastionUndoData
-            @($u.FirewallGroups) | Should -Be @("Remote Desktop")
-            @(@($u.FirewallRulePriors | Where-Object { $_.Group -eq "Remote Desktop" })[0].Rules.Name) | Should -Be @("RemoteDesktop-UserMode-In-TCP")
+            @($u.FirewallGroups) | Should -Be @("Network Discovery") -Because "Remote Desktop is held off and taken out of the record (review 4)"
+            @(@($u.FirewallRulePriors | Where-Object { $_.Group -eq "Network Discovery" })[0].Rules.Name) | Should -Be @("NETDIS-NB_Name-In-UDP")
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
@@ -560,7 +587,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
-            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "remote-access rules stay off (review 4)"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
     }
@@ -642,20 +670,23 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Set-Content -LiteralPath $script:undoFile -Value $text -Encoding UTF8
         }
 
-        It "restores every 16.0.1 prior; firewall groups fall back to every inbound rule (16.0.1 kept no per-rule record)" {
+        It "restores every 16.0.1 prior it may; other firewall groups fall back to every inbound rule (16.0.1 kept no per-rule record)" {
+            $script:Shown.Clear()
             Invoke-UndoHardening
             Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0.1 record is asked about before YES (review 2, BL1); N keeps using it"
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
             $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
-            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
-            (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "True" -Because "the 16.0.1 file cannot tell which rules were off; same as 16.0.1 Undo"
-            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "a 16.0 group of remote-access rules is never turned on (review 4, H1c)"
+            (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "False"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True" -Because "the 16.0.1 file cannot tell which rules were off; same as 16.0.1 Undo"
             (Get-FakeRule "NETDIS-LLMNR-Out-UDP").Enabled | Should -Be "True"
             ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
             @($script:FakeDns[9]).Count | Should -Be 0
-            $script:FakeTs.fDenyTSConnections | Should -Be 0
-            $script:FakeServices.TermService.StartType | Should -Be "Automatic"
+            $script:FakeTs.fDenyTSConnections | Should -Be 1 -Because "Undo never turns Remote Desktop on (review 4)"
+            $script:FakeServices.TermService.StartType | Should -Be "Manual"
+            foreach ($n in @("Domain", "Private", "Public")) { $script:FakeProfiles[$n].Enabled | Should -Be "True" }
+            Get-ShownText | Should -Match ([regex]::Escape("Bastion left these firewall rules off: Remote Desktop"))
             Assert-BastionNoSystemChange -Except $script:Expected
         }
     }
@@ -705,10 +736,31 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0
         Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
         Invoke-BastionCveRevertAll
-        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        $script:FakeReg.ContainsKey("$($script:WdKey)|UseLogonCredential") | Should -BeFalse -Because "WDigest 1 is never put back; not set is the Windows default (review 4)"
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         $script:FakeReg.ContainsKey("$($script:PpKey)|NoWarningNoElevationOnInstall") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected
+    }
+
+    It "review 4 (M4): each value is in the undo record before it changes; a value whose save fails is skipped" {
+        Reset-FakeRegistry
+        if (Test-Path -LiteralPath $script:cveUndoFile) { Remove-Item -LiteralPath $script:cveUndoFile -Force }
+        $script:AtWrite = @{}
+        Mock New-ItemProperty {
+            $u = Get-BastionCveUndo
+            $script:AtWrite[[string]$Name] = (@($u.Items | Where-Object { [string]$_.Data.Name -eq [string]$Name }).Count -eq 1)
+            $script:FakeReg[("{0}|{1}" -f [string]@($LiteralPath)[0], [string]$Name)] = [int]$Value
+        } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        foreach ($n in @("UseLogonCredential", "RestrictDriverInstallationToAdministrators", "NoWarningNoElevationOnInstall")) {
+            $script:AtWrite[$n] | Should -BeTrue -Because "$n must be recorded before it is written"
+        }
+        Remove-Item -LiteralPath $script:cveUndoFile -Force
+        Reset-FakeRegistry
+        Mock Save-BastionCveUndo { $false }
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "UseLogonCredential" -and $Value -eq 0 } -Because "a fix whose undo cannot be saved changes nothing"
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
     }
 
     It "a full revert retires the CVE record, so a later batch records the value from after the revert" {
@@ -746,7 +798,7 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         Set-Content -LiteralPath $script:cveUndoFile -Value $text -Encoding UTF8
         Invoke-BastionCveRevertAll
         Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0 or 16.0.1 CVE record is asked about first; N keeps using it"
-        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        $script:FakeReg.ContainsKey("$($script:WdKey)|UseLogonCredential") | Should -BeFalse -Because "an older record's WDigest 1 is never put back (review 4, H1a)"
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected
     }
