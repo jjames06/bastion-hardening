@@ -176,7 +176,7 @@ Expected: "Elevated console ready", then main menu (or use `tools-run-bootstrap.
 
 Product-facing version is **16.0.2**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
 
-Release rules (from 16.0.1):
+Release rules (from 16.0.2):
 
 1. Any change that ships to users gets a new version number and a `CHANGELOG.md` entry in the same pull request.
 2. A published release zip is **never** replaced. Fix forward with a new version.

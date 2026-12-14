@@ -253,7 +253,7 @@ git pull
 
 ### Method C - Download ZIP from the Code button
 
-GitHub **Code -> Download ZIP** works (from v16.0.1 it passes the startup integrity check), but the **Releases** zip is preferred: it has a version number, release notes and a `SHA256SUMS.txt` checksum.
+GitHub **Code -> Download ZIP** works (from v16.0.2 it passes the startup integrity check), but the **Releases** zip is preferred: it has a version number, release notes and a `SHA256SUMS.txt` checksum.
 
 If you use Code ZIP: extract, keep files together, launch `Bastion-Hardening.bat` as administrator - same rules as Method A.
 

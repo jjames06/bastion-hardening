@@ -1311,7 +1311,7 @@ function Invoke-ApplyHardening {
                             Write-Status ("Rule fail in {0} : {1}" -f $g, $rule.DisplayName) "Warn"
                         }
                     }
-                    Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $rules.Count, $g) "Applied"
+                    Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $turnedOff.Count, $g) "Applied"
                     $undoTrack.FirewallGroups += $g
                     $undoTrack.FirewallRulePriors += [PSCustomObject]@{ Group = $g; Rules = @($turnedOff) }
                 }
