@@ -398,7 +398,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeProfiles.Public.Enabled = "False"
             $script:FakeProfiles.Public.DefaultInboundAction = "Allow"
             Invoke-ApplyHardening -SkipRestorePrompt
-            $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because "Apply turns the firewall on"
+            $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because ("Apply turns the firewall on. Apply showed: " + (Get-ShownText) + " Failures: " + (@($script:ApplyFailures) -join " | "))
             Mock Read-Host { "" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
             Invoke-UndoHardening
             Should -Invoke Read-Host -ParameterFilter { [string]$Prompt -like "*Type OFF*" } -Times 1 -Exactly
@@ -415,8 +415,10 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         It "review 3: typing OFF puts the firewall back exactly as recorded" {
             $script:FakeProfiles.Public.Enabled = "False"
             Invoke-ApplyHardening -SkipRestorePrompt
+            $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because ("Apply turns the firewall on. Apply showed: " + (Get-ShownText))
             Mock Read-Host { "OFF" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
             Invoke-UndoHardening
+            Should -Invoke Read-Host -ParameterFilter { [string]$Prompt -like "*Type OFF*" } -Times 1 -Exactly
             $script:FakeProfiles.Public.Enabled | Should -Be "False"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
@@ -588,10 +590,11 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
                 DisabledServices = @([ordered]@{ Name = "Spooler"; Original = "Automatic" }); FirewallGroups = @(); ProgramsInstalledList = @() }
             Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($legacy | ConvertTo-Json -Depth 6)
             $before = [System.IO.File]::ReadAllText($script:undoFile)
-            Mock Read-Host { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
+            Mock Read-BastionExactYesNo { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
             Mock Confirm-RestorePointBeforeApply { $true }
             Mock Read-ConfirmYes { $false }
             Invoke-ApplyHardening
+            Should -Invoke Read-BastionExactYesNo -ParameterFilter { [string]$Prompt -like "*Type N or Y*" } -Times 1 -Exactly
             [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
             @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File).Count | Should -Be 0
             Should -Invoke Set-NetFirewallProfile -Times 0 -Exactly
@@ -601,11 +604,12 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $legacy = [ordered]@{ Timestamp = "2026-12-01 10:15"; ScriptVersion = "16.0.1"; SectionsRun = @("HighRiskServices")
                 DisabledServices = @([ordered]@{ Name = "Spooler"; Original = "Automatic" }); FirewallGroups = @(); ProgramsInstalledList = @() }
             Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($legacy | ConvertTo-Json -Depth 6)
-            Mock Read-Host { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
+            Mock Read-BastionExactYesNo { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
             Mock Confirm-RestorePointBeforeApply { $true }
             Mock Read-ConfirmYes { $true }
             Invoke-ApplyHardening
-            @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File).Count | Should -Be 1
+            Should -Invoke Read-BastionExactYesNo -ParameterFilter { [string]$Prompt -like "*Type N or Y*" } -Times 1 -Exactly
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File).Count | Should -Be 1 -Because (Get-ShownText)
             $u = Read-BastionUndoData
             [string]$u.ApplyAccount | Should -Not -BeNullOrEmpty -Because "the new record is a 16.0.2 record"
             Assert-BastionNoSystemChange -Except $script:Expected

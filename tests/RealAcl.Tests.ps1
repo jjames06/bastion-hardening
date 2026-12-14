@@ -140,7 +140,9 @@ Describe "Install folders: TestDrive folders with real permission rules" -Skip:(
 
     It "a Deny rule never counts as a writer" {
         $p = Join-Path $script:Base "deny"
-        New-TestFolderWithRule -Path $p -Sid "S-1-5-32-545" -Rights "Modify" -Type "Deny"
+        # Guests, not Users: the account running the tests is in Users, and a Deny for it would
+        # stop Pester from cleaning TestDrive up (seen on the GitHub runner, review 3).
+        New-TestFolderWithRule -Path $p -Sid "S-1-5-32-546" -Rights "Modify" -Type "Deny"
         Get-BastionInstallPathProblem -Path $p | Should -BeNullOrEmpty
     }
 
