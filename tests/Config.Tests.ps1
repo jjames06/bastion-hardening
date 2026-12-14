@@ -183,81 +183,87 @@ Describe "Bastion-Config.json save and load" {
     }
 }
 
-Describe "Data folder lockdown runs once per folder per session" {
-    # Write-Log calls Ensure-BastionPaths on every line, and Ensure-BastionPaths locks the data
-    # folder. 16.0.2 drafts read and rewrote the folder ACL (Get-Acl + Set-Acl) on every log line.
-    # The lockdown must still happen: the first time a folder is used, and again if the folder is
-    # deleted and Bastion creates it anew.
+Describe "The data folder is created locked, checked, and never adopted when unsafe (review 3)" {
     BeforeAll {
         Mock Write-EventLog { }
         Mock New-EventLog { }
-        function Use-FreshDataFolder {
-            param([string]$Name)
-            $p = Join-Path (Join-Path $TestDrive $Name) "Bastion"
-            Set-BastionTestDataDirectory -Path $p
-            return $p
+        $script:RealNewItem = Get-Command -Name New-Item -CommandType Cmdlet
+        Mock New-BastionProtectedDirectory {
+            if (Test-Path -LiteralPath $Path) { return $false }
+            & $script:RealNewItem -ItemType Directory -Path $Path | Out-Null
+            return $true
+        }
+        function New-InitDir([string]$Name) {
+            $parent = Join-Path $TestDrive $Name
+            & $script:RealNewItem -ItemType Directory -Path $parent -Force | Out-Null
+            return (Join-Path $parent "Bastion")
         }
     }
+    AfterAll { Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion") }
+    BeforeEach { $script:BastionDataFolderNotice = $null }
 
-    AfterAll {
-        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+    It "creates a missing data folder with its permissions given at creation (Kind Data), then checks it" {
+        $p = New-InitDir "init-new"
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeTrue
+        Should -Invoke New-BastionProtectedDirectory -Times 1 -Exactly -ParameterFilter { $Path -eq $p -and $Kind -eq "Data" }
+        Should -Invoke Test-BastionDataFolderTrusted -Times 1 -Exactly -ParameterFilter { $Path -eq $p }
+        $script:BastionDataFolderVerified | Should -Be $p.ToLowerInvariant()
     }
 
-    It "locks a data folder once, however many lines are logged" {
-        $dir = Use-FreshDataFolder -Name "acl-once"
-        1..5 | ForEach-Object { Write-Log ("acl-once line {0}" -f $_) -NoConsole }
-        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
-        @(Select-String -LiteralPath $script:logFile -Pattern "acl-once line").Count | Should -Be 5
+    It "uses an existing folder that passes the check as it is" {
+        $p = New-InitDir "init-trusted"
+        & $script:RealNewItem -ItemType Directory -Path $p | Out-Null
+        'keep' | Out-File -LiteralPath (Join-Path $p "keep.txt") -Encoding utf8
+        (Initialize-BastionDataFolder -Path $p).Ok | Should -BeTrue
+        Should -Invoke New-BastionProtectedDirectory -Times 0 -Exactly -ParameterFilter { $Path -eq $p }
+        Test-Path -LiteralPath (Join-Path $p "keep.txt") | Should -BeTrue
     }
 
-    It "asks for SYSTEM and Administrators only (by SID), owned by Administrators, protected, inherited by new files" {
-        $dir = Use-FreshDataFolder -Name "acl-shape"
-        Write-Log "acl-shape line" -NoConsole
-        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter {
-            if ($LiteralPath -ne $dir) { return $false }
-            if (-not $AclObject.AreAccessRulesProtected) { return $false }
-            # Owner Administrators: a standard user who created the folder first cannot rewrite the ACL.
-            if ($AclObject.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") { return $false }
-            $rules = @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
-            $ids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
-            $inheritOk = @($rules | Where-Object {
-                    $_.InheritanceFlags -ne ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -or
-                    $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" }).Count -eq 0
-            ($ids -join ",") -eq "S-1-5-18,S-1-5-32-544" -and $inheritOk
+    It "never adopts an unsafe folder: moves it aside untouched, makes a fresh one, says so plainly" {
+        $p = New-InitDir "init-planted"
+        & $script:RealNewItem -ItemType Directory -Path $p | Out-Null
+        '{"planted":true}' | Out-File -LiteralPath (Join-Path $p "Bastion-LastApply.json") -Encoding utf8
+        $script:InitChecks = 0
+        Mock Test-BastionDataFolderTrusted {
+            $script:InitChecks++
+            if ($script:InitChecks -eq 1) { return [PSCustomObject]@{ Ok = $false; Reason = "it is owned by a standard account (test)" } }
+            [PSCustomObject]@{ Ok = $true; Reason = $null }
         }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeTrue
+        $aside = @(Get-ChildItem -LiteralPath (Split-Path -Parent $p) -Directory -Filter "Bastion.untrusted-*")
+        $aside.Count | Should -Be 1
+        Test-Path -LiteralPath (Join-Path $aside[0].FullName "Bastion-LastApply.json") | Should -BeTrue -Because "kept for support, not deleted"
+        Test-Path -LiteralPath (Join-Path $p "Bastion-LastApply.json") | Should -BeFalse -Because "nothing from the unsafe folder is used or copied"
+        Should -Invoke New-BastionProtectedDirectory -Times 1 -Exactly -ParameterFilter { $Path -eq $p }
+        $r.Message | Should -Match "cannot trust"
+        $r.Message | Should -Match "owned by a standard account \(test\)"
+        $r.Message | Should -Match ([regex]::Escape($aside[0].Name))
+        $script:BastionDataFolderNotice | Should -Be $r.Message
     }
 
-    It "locks each different data folder once" {
-        $a = Use-FreshDataFolder -Name "acl-a"
-        Write-Log "a1" -NoConsole
-        $b = Use-FreshDataFolder -Name "acl-b"
-        Write-Log "b1" -NoConsole
-        Write-Log "b2" -NoConsole
-        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $a }
-        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $b }
+    It "stops (fail closed) with plain words when an unsafe folder cannot be moved aside" {
+        $p = New-InitDir "init-stuck"
+        & $script:RealNewItem -ItemType Directory -Path $p | Out-Null
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "a link (test)" } }
+        Mock Move-Item { throw "The process cannot access the file (test)" }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match "stopped before changing anything"
+        $r.Message | Should -Match "could not be moved aside"
+        $r.Message | Should -Match "Restart the PC"
+        $script:BastionDataFolderVerified | Should -BeNullOrEmpty
+        Should -Invoke New-BastionProtectedDirectory -Times 0 -Exactly -ParameterFilter { $Path -eq $p }
     }
 
-    It "locks the folder again when it was deleted and Bastion creates it anew" {
-        $dir = Use-FreshDataFolder -Name "acl-recreate"
-        Write-Log "before delete" -NoConsole
-        Remove-Item -LiteralPath $dir -Recurse -Force
-        # Ensure-BastionPaths re-resolves a missing folder; keep it on the same TestDrive path.
-        Mock Resolve-BastionLogDirectory { $dir }
-        Write-Log "after delete" -NoConsole
-        Write-Log "after delete 2" -NoConsole
-        Test-Path -LiteralPath $dir -PathType Container | Should -BeTrue
-        Should -Invoke Set-Acl -Times 2 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
-    }
-
-    It "reports a failed lockdown once, in plain words, and does not retry on every line" {
-        $dir = Use-FreshDataFolder -Name "acl-fail"
-        Mock Get-Acl { throw "Access is denied (test)" } -ParameterFilter { $LiteralPath -eq $dir }
-        1..4 | ForEach-Object { Write-Log ("acl-fail line {0}" -f $_) -NoConsole }
-        Should -Invoke Get-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
-        Should -Invoke Set-Acl -Times 0 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
-        $notes = @(Select-String -LiteralPath $script:logFile -Pattern "could not restrict the Bastion data folder")
-        $notes.Count | Should -Be 1
-        $notes[0].Line | Should -Match "Access is denied \(test\)"
+    It "stops (fail closed) when the folder it just made still fails the check" {
+        $p = New-InitDir "init-bad-new"
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "Users has permissions on it (test)" } }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match "Users has permissions on it \(test\)"
+        $script:BastionDataFolderVerified | Should -BeNullOrEmpty
     }
 
     It "made no system change outside TestDrive" {

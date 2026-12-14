@@ -8,7 +8,9 @@
 #       variable that differ only in case) that those mocks hid, so this file never mocks it.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).
 # Calls: Get-BastionFileAclFacts, Get-BastionInstallPathProblem, New-BastionInstallRootFolder,
-#        Get-BastionDataFolderProblem, New-BastionProtectedDirectory (TestDrive only).
+#        Get-BastionDataFolderProblem, Initialize-BastionDataFolder, New-BastionProtectedDirectory,
+#        Write-BastionRecordFileAtomic, Read-BastionTrustedRecordText (TestDrive only),
+#        Enter-BastionSingleInstance (test-only lock names).
 # Invariants: Safety net installed first. Outside TestDrive only Get-Acl and Get-Item run (read
 #             only). Permission changes are made only on TestDrive folders, with the real Set-Acl
 #             cmdlet called directly (the safety net keeps Set-Acl a no-op for Bastion's own calls).
@@ -166,5 +168,242 @@ Describe "Install folders: TestDrive folders with real permission rules" -Skip:(
         $p = Join-Path $script:Base "precreated"
         New-TestFolderWithRule -Path $p -Sid "S-1-5-32-545" -Rights "Modify"
         { New-BastionInstallRootFolder -Path $p } | Should -Throw "*can change the folder*"
+    }
+}
+
+Describe "Data folder: the REAL folder check on TestDrive folders (review 3)" -Skip:(-not $script:Elevated) {
+    BeforeAll {
+        $script:DBase = Join-Path $TestDrive "data"
+        & $script:RealNewItem -ItemType Directory -Path $script:DBase -Force | Out-Null
+        function Get-RuleSids([string]$Path) {
+            $acl = Get-Acl -LiteralPath $Path
+            return @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
+        }
+    }
+
+    It "a folder Bastion creates passes, and Windows really gave it SYSTEM and Administrators only, not inherited, owner Administrators" {
+        $p = Join-Path $script:DBase "made\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        New-BastionProtectedDirectory -Path $p -Kind Data | Should -BeTrue
+        $acl = Get-Acl -LiteralPath $p
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
+        (Get-RuleSids $p) -join "," | Should -Be "S-1-5-18,S-1-5-32-544"
+        Get-BastionDataFolderProblem -Path $p | Should -BeNullOrEmpty
+    }
+
+    It "a folder made the normal way (permissions inherited from above) is refused" {
+        $p = Join-Path $script:DBase "plain\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path $p -Force | Out-Null
+        # Refused as inherited, or as owned by the account (depends on the PC's default owner for admins).
+        Get-BastionDataFolderProblem -Path $p | Should -Match "takes its permissions from the folder above it|is owned by"
+    }
+
+    It "a locked folder with one extra entry (Users read) is refused" {
+        $p = Join-Path $script:DBase "extra\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        $acl = Get-Acl -LiteralPath $p
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "ReadAndExecute", "Allow")))
+        & $script:RealSetAcl -LiteralPath $p -AclObject $acl
+        Get-BastionDataFolderProblem -Path $p | Should -Match "has permissions on it"
+    }
+
+    It "a parent that Users can Modify is refused (they could rename the data folder and put another in its place)" {
+        $parent = Join-Path $script:DBase "modparent"
+        New-TestFolderWithRule -Path $parent -Sid "S-1-5-32-545" -Rights "Modify" -Inherit "None"
+        $p = Join-Path $parent "Bastion"
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        Get-BastionDataFolderProblem -Path $p | Should -Match "can rename or change the folder"
+    }
+
+    It "a parent where Users may only create folders is accepted (like ProgramData)" {
+        $parent = Join-Path $script:DBase "createparent"
+        New-TestFolderWithRule -Path $parent -Sid "S-1-5-32-545" -Rights "CreateDirectories, CreateFiles"
+        $p = Join-Path $parent "Bastion"
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        Get-BastionDataFolderProblem -Path $p | Should -BeNullOrEmpty
+    }
+
+    It "a junction is refused, as the data folder or anywhere above it" {
+        $target = Join-Path $script:DBase "jt\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        [void](New-BastionProtectedDirectory -Path $target -Kind Data)
+        $leafLink = Join-Path $script:DBase "jleaf"
+        & $script:RealNewItem -ItemType Junction -Path $leafLink -Target $target | Out-Null
+        Get-BastionDataFolderProblem -Path $leafLink | Should -Match "is a link"
+        $parentLink = Join-Path $script:DBase "jparent"
+        & $script:RealNewItem -ItemType Junction -Path $parentLink -Target (Split-Path -Parent $target) | Out-Null
+        Get-BastionDataFolderProblem -Path (Join-Path $parentLink "Bastion") | Should -Match "is a link"
+    }
+
+    It "Initialize never adopts a pre-made folder: it moves it aside and makes a fresh locked one" {
+        $p = Join-Path $script:DBase "planted\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path $p -Force | Out-Null
+        '{"planted":true}' | Out-File -LiteralPath (Join-Path $p "Bastion-LastApply.json") -Encoding utf8
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeTrue
+        $r.Message | Should -Match "cannot trust"
+        Test-Path -LiteralPath (Join-Path $p "Bastion-LastApply.json") | Should -BeFalse
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $p) -Directory -Filter "Bastion.untrusted-*").Count | Should -Be 1
+        Get-BastionDataFolderProblem -Path $p | Should -BeNullOrEmpty
+        $script:BastionDataFolderNotice = $null
+    }
+
+    It "a record written into the checked folder is created locked (real permissions of the new file)" {
+        $p = Join-Path $script:DBase "rec\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        $f = Join-Path $p "Bastion-Test.json"
+        Write-BastionRecordFileAtomic -Path $f -Content '{"a":1}'
+        $acl = Get-Acl -LiteralPath $f
+        $acl.AreAccessRulesProtected | Should -BeTrue
+        $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
+        (Get-RuleSids $f) -join "," | Should -Be "S-1-5-18,S-1-5-32-544"
+        $read = Read-BastionTrustedRecordText -Path $f
+        $read.State | Should -Be "Ok"
+        $read.Text | Should -Be '{"a":1}'
+    }
+
+    It "a record is not written into a folder that fails the real check" {
+        $p = Join-Path $script:DBase "plain2\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path $p -Force | Out-Null
+        { Write-BastionRecordFileAtomic -Path (Join-Path $p "Bastion-Test.json") -Content '{}' } | Should -Throw "*is not safe to write to*"
+        Test-Path -LiteralPath (Join-Path $p "Bastion-Test.json") | Should -BeFalse
+    }
+
+    It "a record another program still has open for writing is not used (a handle opened before the lock)" {
+        $p = Join-Path $script:DBase "handle\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        $f = Join-Path $p "Bastion-LastApply.json"
+        Write-BastionRecordFileAtomic -Path $f -Content '{"ScriptVersion":"16.0.2"}'
+        $w = New-Object System.IO.FileStream($f, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        try {
+            $read = Read-BastionTrustedRecordText -Path $f
+            $read.State | Should -Not -Be "Ok"
+            $read.Detail | Should -Match "open for writing"
+        } finally { $w.Dispose() }
+        (Read-BastionTrustedRecordText -Path $f).State | Should -Be "Ok"
+    }
+
+    It "a record file with an extra writer is refused through the open handle" {
+        $p = Join-Path $script:DBase "writer\Bastion"
+        & $script:RealNewItem -ItemType Directory -Path (Split-Path -Parent $p) -Force | Out-Null
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        $f = Join-Path $p "Bastion-LastApply.json"
+        Write-BastionRecordFileAtomic -Path $f -Content '{}'
+        $acl = Get-Acl -LiteralPath $f
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")), "Modify", "Allow")))
+        & $script:RealSetAcl -LiteralPath $f -AclObject $acl
+        (Read-BastionTrustedRecordText -Path $f).State | Should -Be "Untrusted"
+    }
+}
+
+Describe "The real ProgramData folder is read, never changed (review 3)" {
+    It "the parents of %ProgramData%\Bastion pass the parent check on this PC (read only)" {
+        $root = Get-BastionDataRoot
+        $pd = Split-Path -Parent $root
+        Test-Path -LiteralPath $pd | Should -BeTrue
+        # Only the parents: the Bastion folder itself may not exist on a test PC, and is never made here.
+        $probe = Join-Path $pd "Bastion-review3-never-created-$([guid]::NewGuid().ToString('N'))"
+        Test-Path -LiteralPath $probe | Should -BeFalse
+        Get-BastionDataFolderProblem -Path $probe | Should -Match "does not exist" -Because "every parent passed; only the folder itself is missing"
+    }
+}
+
+Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:Elevated) {
+    BeforeAll {
+        $script:SavedMutexName = $script:BastionInstanceMutexName
+        function New-TestMutexName { "Global\OperationLockedIn.Bastion.Test.{0}" -f ([guid]::NewGuid().ToString("N")) }
+        # A mutex made like Bastion makes it (owner Administrators), on another thread.
+        function New-BastionLikeMutexSecurity {
+            $sec = New-Object System.Security.AccessControl.MutexSecurity
+            $sec.SetAccessRuleProtection($true, $false)
+            foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+                $sec.AddAccessRule((New-Object System.Security.AccessControl.MutexAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), [System.Security.AccessControl.MutexRights]::FullControl, "Allow")))
+            }
+            $sec.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+            return $sec
+        }
+        $script:OpenLikeBastion = {
+            param($n, $sec)
+            $c = $false
+            if ($PSVersionTable.PSEdition -eq "Desktop") { return (New-Object System.Threading.Mutex($false, $n, [ref]$c, $sec)) }
+            return [System.Threading.MutexAcl]::Create($false, $n, [ref]$c, $sec)
+        }
+        function Reset-Instance {
+            if ($script:BastionInstanceMutex) {
+                try { $script:BastionInstanceMutex.ReleaseMutex() } catch {}
+                $script:BastionInstanceMutex.Dispose()
+                $script:BastionInstanceMutex = $null
+            }
+        }
+    }
+    AfterEach { Reset-Instance }
+    AfterAll { $script:BastionInstanceMutexName = $script:SavedMutexName }
+
+    It "the first window gets the lock, owned by Administrators with SYSTEM and Administrators only" {
+        $script:BastionInstanceMutexName = New-TestMutexName
+        $r = Enter-BastionSingleInstance
+        $r.Ok | Should -BeTrue
+        if ($PSVersionTable.PSEdition -eq "Desktop") { $sec = $script:BastionInstanceMutex.GetAccessControl() } else { $sec = [System.Threading.ThreadingAclExtensions]::GetAccessControl($script:BastionInstanceMutex) }
+        $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
+        $ids = @($sec.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { [string]$_.IdentityReference.Value } | Sort-Object -Unique)
+        ($ids -join ",") | Should -Be "S-1-5-18,S-1-5-32-544"
+    }
+
+    It "a second window is told plainly that another Bastion window is open" {
+        $name = New-TestMutexName
+        $script:BastionInstanceMutexName = $name
+        $held = New-Object System.Threading.ManualResetEvent($false)
+        $release = New-Object System.Threading.ManualResetEvent($false)
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({
+                param($n, $held, $release, $sec, $open)
+                $m = & ([scriptblock]::Create($open)) $n $sec
+                [void]$m.WaitOne()
+                [void]$held.Set()
+                [void]$release.WaitOne(30000)
+                $m.ReleaseMutex(); $m.Dispose()
+            }).AddArgument($name).AddArgument($held).AddArgument($release).AddArgument((New-BastionLikeMutexSecurity)).AddArgument([string]$script:OpenLikeBastion)
+        $h = $ps.BeginInvoke()
+        try {
+            $held.WaitOne(15000) | Should -BeTrue
+            $r = Enter-BastionSingleInstance
+            $r.Ok | Should -BeFalse
+            $r.Message | Should -Match "Another Bastion window is already open on this PC"
+            $script:BastionInstanceMutex | Should -BeNullOrEmpty
+        } finally {
+            [void]$release.Set(); [void]$ps.EndInvoke($h); $ps.Dispose()
+        }
+    }
+
+    It "a lock left by a Bastion that crashed is taken over" {
+        $name = New-TestMutexName
+        $script:BastionInstanceMutexName = $name
+        $ps = [powershell]::Create()
+        # The thread ends while it holds the lock: Windows marks it abandoned.
+        [void]$ps.AddScript({ param($n, $sec, $open) $m = & ([scriptblock]::Create($open)) $n $sec; [void]$m.WaitOne(); $script:KeepAlive = $m }).AddArgument($name).AddArgument((New-BastionLikeMutexSecurity)).AddArgument([string]$script:OpenLikeBastion)
+        [void]$ps.Invoke()
+        try {
+            (Enter-BastionSingleInstance).Ok | Should -BeTrue
+        } finally { $ps.Dispose() }
+    }
+
+    It "a name another account made first stops Bastion, and says so plainly (fail closed)" {
+        $name = New-TestMutexName
+        $script:BastionInstanceMutexName = $name
+        $sec = New-Object System.Security.AccessControl.MutexSecurity
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.MutexAccessRule((New-Object System.Security.Principal.SecurityIdentifier("S-1-1-0")), [System.Security.AccessControl.MutexRights]::FullControl, "Allow")))
+        $sec.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($script:Me)))
+        $created = $false
+        if ($PSVersionTable.PSEdition -eq "Desktop") { $squat = New-Object System.Threading.Mutex($false, $name, [ref]$created, $sec) } else { $squat = [System.Threading.MutexAcl]::Create($false, $name, [ref]$created, $sec) }
+        try {
+            $r = Enter-BastionSingleInstance
+            $r.Ok | Should -BeFalse
+            $r.Message | Should -Match "Another program"
+            $r.Message | Should -Match "nothing on your PC was changed"
+        } finally { $squat.Dispose() }
     }
 }

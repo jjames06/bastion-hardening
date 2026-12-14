@@ -2,7 +2,7 @@
 # Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: First module. Declares $script: paths, stats, catalogs, DPAPI entropy salt. No functions.
 # Called by: Bastion-Hardening.ps1 load order 1.
-# Calls: None (assignments only). Config re-resolves LogDirectory after load.
+# Calls: None (assignments only). Config resolves LogDirectory after load.
 # Invariants: Do not run standalone. $script:BastionDpapiEntropy is a salt, not a key. Reviewers should read this freely (GPLv3).
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
 # Map: docs/CODEMAP.md - read that file first for the run/load graph.
@@ -46,13 +46,14 @@
 # -----------------------------------------------------------------------------
 # Core product identity and preferred data root
 # -----------------------------------------------------------------------------
-# LogDirectory is the preferred NEW store root only. After modules load,
-# Resolve-BastionLogDirectory reuses a writable folder named Bastion that has state, or falls
-# back to ProgramData / LOCALAPPDATA / TEMP. It never uses flat C:\Temp (16.0.2).
+# LogDirectory is empty until the bootstrap binds it. 16.0.2: the data folder is always
+# %ProgramData%\Bastion (Resolve-BastionLogDirectory / Initialize-BastionDataFolder), created with
+# locked permissions and checked before use. Older folders (C:\Temp\Bastion, flat C:\Temp,
+# %LOCALAPPDATA%\Bastion, %TEMP%\Bastion) are only read once, file by file, to copy records.
 $script:Config = @{
     ScriptVersion = "16.0.2"
-    # Preferred new-store root; Resolve-BastionLogDirectory may reuse another Bastion folder or fall back.
-    LogDirectory  = "C:\Temp\Bastion"
+    # Bound after load (Bind-BastionDataPaths). Never a fixed path here.
+    LogDirectory  = $null
     # Windows Event Log source name used by Write-Log (Application log).
     EventSource   = "BastionHardening"
 }

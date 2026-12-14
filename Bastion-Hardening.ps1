@@ -132,7 +132,7 @@ $script:BastionRequiredCommands = @(
     "Show-CveChecksMenu",
     "Invoke-BastionCveScan",
     "Protect-BastionBlob",
-    "Set-BastionSensitiveDirectoryAcl",
+    "Initialize-BastionDataFolder",
     "Save-BastionCveUndo"
 )
 
@@ -434,15 +434,23 @@ if ($BastionSmokeLoadOnly) {
 try {
     Test-BastionCommandsPresent | Out-Null
 
-    # Path bind was deferred until after Config module load (functions available).
-    $resolvedLog = Resolve-BastionLogDirectory
-    if ($resolvedLog) {
-        Bind-BastionDataPaths -LogDirectory $resolvedLog
-    } else {
-        Write-Host "  WARNING: Could not create a writable Bastion data directory." -ForegroundColor Red
-        Write-Host "  Tried C:\Temp\Bastion, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion." -ForegroundColor Yellow
-        Bind-BastionDataPaths -LogDirectory "C:\Temp\Bastion"
+    # One Bastion window at a time (16.0.2 review 3): two windows must never Apply or Undo at once.
+    $single = Enter-BastionSingleInstance
+    if (-not $single.Ok) {
+        Write-Host ""
+        Write-Host ("  {0}" -f $single.Message) -ForegroundColor Yellow
+        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
     }
+
+    # The data folder is %ProgramData%\Bastion, created with locked permissions and checked before
+    # use. If it cannot be made safe, Bastion stops here, before it changes anything (fail closed).
+    $resolvedLog = Resolve-BastionLogDirectory
+    if (-not $resolvedLog) {
+        Write-Host ""
+        Write-Host ("  {0}" -f $script:BastionDataFolderNotice) -ForegroundColor Red
+        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
+    }
+    Bind-BastionDataPaths -LogDirectory $resolvedLog
 
     if (-not (Ensure-BastionPaths)) {
         Write-Host ("Cannot initialize {0}. Exiting." -f $script:Config.LogDirectory) -ForegroundColor Red

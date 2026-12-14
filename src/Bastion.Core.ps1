@@ -69,14 +69,18 @@ function Write-Log {
         try { Write-Host $line -ForegroundColor $Color } catch { try { Write-Host $line } catch {} }
     }
     # Re-entrancy guard: Ensure-BastionPaths can itself log (directory ACL skipped or failed).
-    # Without it, a data folder not named "Bastion" (legacy flat C:\Temp) recursed
+    # Without it, a data folder not named "Bastion" (the legacy flat C:\Temp of 16.0.1) recursed
     # Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl -> Write-Log until
     # PowerShell's call depth limit (16.0.1 and earlier). A nested call just appends its line.
     if (-not $script:BastionWriteLogEnsuringPaths) {
         $script:BastionWriteLogEnsuringPaths = $true
         try { [void](Ensure-BastionPaths) } finally { $script:BastionWriteLogEnsuringPaths = $false }
     }
-    try { Add-Content -LiteralPath $script:logFile -Value $line -ErrorAction SilentlyContinue } catch {}
+    # Only into the data folder once it was checked this session (16.0.2 review 3).
+    $logDirKey = ([string]$script:Config.LogDirectory).TrimEnd('\').ToLowerInvariant()
+    if ($script:logFile -and $logDirKey -and $script:BastionDataFolderVerified -eq $logDirKey) {
+        try { Add-Content -LiteralPath $script:logFile -Value $line -ErrorAction SilentlyContinue } catch {}
+    }
     try {
         if (-not [System.Diagnostics.EventLog]::SourceExists($script:Config.EventSource)) {
             New-EventLog -LogName Application -Source $script:Config.EventSource -ErrorAction SilentlyContinue

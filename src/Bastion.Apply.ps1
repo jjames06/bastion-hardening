@@ -1213,12 +1213,25 @@ function Save-BastionApplyUndoProgress {
             Save-UndoData merges (earlier priors win), so saving
             the same Apply again only adds. It changes the hashtable it gets (it encrypts and
             removes DnsSnapshot and RdpHostPrior), so it gets a copy.
+      RETURN (16.0.2 review 3): $true only when the record was saved. The caller changes
+            nothing in that part when it gets $false (fail closed): Undo could not reverse it.
     #>
     param([Parameter(Mandatory)][hashtable]$Track, $Services)
     $copy = @{}
     foreach ($k in @($Track.Keys)) { $copy[$k] = $Track[$k] }
     $copy["DisabledServices"] = @($Services)
-    Save-UndoData $copy
+    $r = @(Save-UndoData $copy)
+    return ($r.Count -gt 0 -and $r[-1] -eq $true)
+}
+
+function Write-BastionUndoSaveBlocked {
+    <#
+    .SYNOPSIS
+      Tell the user, in plain words, that one part of Apply changed nothing because its undo
+      record could not be saved first (16.0.2 review 3). Listed in the Apply summary (Failed).
+    #>
+    param([Parameter(Mandatory)][string]$Section)
+    Write-Status ("{0}: nothing was changed. Bastion saves what it is about to change before it changes it, so Undo can put it back, and that save did not work this time. What to do: restart the PC, start Bastion again and run Apply again. If this keeps happening, tell us at https://www.operationlockedin.com/bastion." -f $Section) "Failed"
 }
 
 function Invoke-ApplyHardening {
@@ -1302,8 +1315,11 @@ function Invoke-ApplyHardening {
     }
 
     # Before anything changes (and before YES): Bastion must be able to record how to undo it.
-    $ready = Test-BastionApplyUndoReady
+    # An older record is asked about once for this Apply, and set aside only after YES (review 3).
+    Start-BastionOlderRecordSession
+    $ready = Test-BastionApplyUndoReady -Defer
     if (-not $ready.Ok) {
+        Stop-BastionOlderRecordSession
         Write-Host ("  {0}" -f $ready.Message) -ForegroundColor Red
         Write-Log $ready.Message -Level Warning -NoConsole
         Wait-ForKey
@@ -1311,8 +1327,9 @@ function Invoke-ApplyHardening {
     }
     if ($ready.Message) { Write-Status $ready.Message "Warn" }
     if ($script:Sections["CveChecks"]) {
-        $cveReady = Test-BastionCveUndoReady
+        $cveReady = Test-BastionCveUndoReady -Defer
         if (-not $cveReady.Ok) {
+            Stop-BastionOlderRecordSession
             Write-Host ("  {0}" -f ($cveReady.Message -replace '^The CVE fixes did not start\.', 'Apply did not start (the Known CVE checks section is on).')) -ForegroundColor Red
             Write-Host "  Or turn off the Known CVE checks section (main menu 4) and run Apply again." -ForegroundColor White
             Wait-ForKey
@@ -1325,15 +1342,25 @@ function Invoke-ApplyHardening {
 
     if (-not $SkipRestorePrompt) {
         if (-not (Confirm-RestorePointBeforeApply -ActionLabel "Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Apply cancelled." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
             return
         }
         if (-not (Read-ConfirmYes -Prompt "  Type YES to begin Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Apply cancelled." -ForegroundColor Yellow
             return
         }
     }
+    # YES given: now (and only now) set aside the older records the owner chose Y for.
+    $setAside = Complete-BastionOlderRecordSession
+    if (-not $setAside.Ok) {
+        Write-Host ("  Apply did not start. {0}" -f $setAside.Message) -ForegroundColor Red
+        Wait-ForKey
+        return
+    }
+    if ($setAside.Message) { Write-Status $setAside.Message "Info" }
 
     Clear-BastionScreen
     Write-Header "APPLYING"
@@ -1381,13 +1408,18 @@ function Invoke-ApplyHardening {
                 Write-Status ("Firewall group '{0}' error: {1}" -f $g, $_.Exception.Message) "Warn"
             }
         }
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
-        try {
-            Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
-                -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
-            Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
-        } catch {
-            Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
+        $fwSaved = Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        if (-not $fwSaved) {
+            Write-BastionUndoSaveBlocked -Section "Windows Firewall"
+            $plan = @()
+        } else {
+            try {
+                Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
+                    -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
+                Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
+            } catch {
+                Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
+            }
         }
         foreach ($p in $plan) {
             $off = 0
@@ -1408,8 +1440,11 @@ function Invoke-ApplyHardening {
         $names = @(Get-HighRiskServicesForApply)
         # Record the start types first, then change (review 2, S5).
         foreach ($e in @(Get-BastionServiceUndoEntries -Names $names)) { [void]$disabledServices.Add($e) }
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
-        foreach ($s in $names) { [void](Disable-BastionService -Name $s) }
+        if (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices) {
+            foreach ($s in $names) { [void](Disable-BastionService -Name $s) }
+        } else {
+            Write-BastionUndoSaveBlocked -Section "High-risk services"
+        }
     }
 
     if ($script:Sections["SMBv1"]) {
@@ -1436,10 +1471,13 @@ function Invoke-ApplyHardening {
         Write-Host "  [XboxGaming]" -ForegroundColor Cyan
         # Record the start types first, then change (review 2, S5).
         foreach ($e in @(Get-BastionServiceUndoEntries -Names @($script:XboxServiceList))) { [void]$disabledServices.Add($e) }
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
-        foreach ($s in $script:XboxServiceList) { [void](Disable-BastionService -Name $s) }
-        # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
-        [void](Disable-BastionGameDvrOverlay)
+        if (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices) {
+            foreach ($s in $script:XboxServiceList) { [void](Disable-BastionService -Name $s) }
+            # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
+            [void](Disable-BastionGameDvrOverlay)
+        } else {
+            Write-BastionUndoSaveBlocked -Section "Xbox and gaming services"
+        }
     }
 
     if ($script:Sections["LSAProtection"]) {
@@ -1520,8 +1558,11 @@ function Invoke-ApplyHardening {
                 if ($needSnap -and -not $undoTrack.DnsSnapshot) {
                     $undoTrack.DnsSnapshot = Get-BastionDnsSnapshot
                     Write-Status ("Captured DNS snapshot for {0} eligible adapter(s) (stored encrypted)" -f @($undoTrack.DnsSnapshot.Adapters).Count) "Applied"
-                    # Saved before any adapter changes (review 2, S5).
-                    Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+                    # Saved before any adapter changes (review 2, S5). Not saved: no adapter is changed.
+                    if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+                        Write-BastionUndoSaveBlocked -Section "DNS"
+                        $adapters = @()
+                    }
                 }
             }
             foreach ($a in $adapters) {
@@ -1567,8 +1608,11 @@ function Invoke-ApplyHardening {
             # Saved before Remote Desktop changes (review 2, S5). If the change then fails, Undo
             # puts back these same values, which changes nothing.
             $undoTrack.RdpHostLocked = $true
-            Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
-            if ($prior.SystemLabel -eq "DENIED" -and $prior.ServiceStartType -ne "Automatic") {
+            if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+                $undoTrack.RdpHostLocked = $false
+                $undoTrack.RdpHostPrior = $null
+                Write-BastionUndoSaveBlocked -Section "Remote Desktop lock"
+            } elseif ($prior.SystemLabel -eq "DENIED" -and $prior.ServiceStartType -ne "Automatic") {
                 Write-Status "System RDP already denied / TermService not Automatic" "Already"
                 $undoTrack.RdpHostLocked = $true
             } else {
@@ -1822,7 +1866,12 @@ function Invoke-ApplyHardening {
     }
 
     $undoTrack.DisabledServices = @($disabledServices)
-    Save-UndoData $undoTrack
+    $finalSaved = @(Save-UndoData $undoTrack)
+    if (-not ($finalSaved.Count -gt 0 -and $finalSaved[-1] -eq $true)) {
+        # Every part that changed something already saved its record before changing it, so
+        # Undo still knows those. Only this last summary save (programs list, sections) failed.
+        Write-Status "The final save of the undo record did not work. The parts above that changed something saved their undo record first, so Undo can still put them back; the list of programs installed in this run may be missing from it." "Warn"
+    }
     Save-BastionConfig
 
     Write-Host ""

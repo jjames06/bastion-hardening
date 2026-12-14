@@ -121,11 +121,44 @@ function Invoke-UndoHardening {
         Wait-ForKey
         return
     }
+    # Defence in depth (16.0.2 review 3): a record that would turn Windows Firewall OFF, or let
+    # inbound connections in by default, is rare for a real "before" state (Windows ships with it
+    # on and inbound blocked, and Microsoft recommends against turning it off: "Manage Windows
+    # Firewall with the command line", learn.microsoft.com, read December 14, 2026) and dangerous
+    # if the record was planted. So Undo says so plainly and asks; the safe answer is the default.
+    $keepFirewallOn = @{}
+    $riskyProfiles = @(@($undoData.FirewallProfilePriors | Where-Object { $_ }) | Where-Object {
+            ([string]$_.Enabled -eq "False") -or ([string]$_.DefaultInboundAction -eq "Allow") })
+    if ($riskyProfiles.Count -gt 0) {
+        Write-Host ""
+        Write-Host "  Important: this undo record says Windows Firewall was less protective before Apply:" -ForegroundColor Yellow
+        foreach ($rp in $riskyProfiles) {
+            $what = @()
+            if ([string]$rp.Enabled -eq "False") { $what += "the firewall was OFF" }
+            if ([string]$rp.DefaultInboundAction -eq "Allow") { $what += "inbound connections were allowed by default" }
+            Write-Host ("    - {0} networks: {1}" -f $rp.Name, ($what -join " and ")) -ForegroundColor Yellow
+        }
+        Write-Host "  Putting that back would leave this PC open to other devices on those networks. That is rarely" -ForegroundColor White
+        Write-Host "  what people want, and it is what a harmful program would want an undo record to say." -ForegroundColor White
+        Write-Host "  Type OFF to put the firewall back exactly as recorded." -ForegroundColor White
+        Write-Host "  Press Enter (recommended) to keep Windows Firewall ON with inbound blocked for those networks;" -ForegroundColor White
+        Write-Host "  everything else Undo restores is not affected." -ForegroundColor White
+        $fwAnswer = ""
+        try { $fwAnswer = [string](Read-Host "  Type OFF, or press Enter to keep the firewall on") } catch { $fwAnswer = "" }
+        if ($fwAnswer.Trim() -cne "OFF") {
+            foreach ($rp in $riskyProfiles) { $keepFirewallOn[[string]$rp.Name] = $true }
+            Write-Host "  Windows Firewall stays on with inbound blocked for those networks." -ForegroundColor Green
+        } else {
+            Write-Log "Owner typed OFF: Undo puts the firewall profiles back exactly as recorded" -Level Warning -NoConsole
+        }
+    }
     if (-not (Read-ConfirmYes -Prompt "  Type YES to attempt Undo")) { return }
 
     $restored = 0
     $failed = [System.Collections.Generic.List[string]]::new()
     $notes = [System.Collections.Generic.List[string]]::new()
+    # Recorded firewall rules Windows no longer has (cleared from the record, listed once).
+    $gone = [System.Collections.Generic.List[string]]::new()
     # What is still to restore. It starts as the whole record and each part is taken out once it
     # is restored. The finally block below writes back only what is left, so Ctrl+C (or an error)
     # part way through never leaves restored parts in the record (16.0.2 review 2, S4).
@@ -240,8 +273,11 @@ function Invoke-UndoHardening {
                     }
                     $label = if ($rec.DisplayName) { [string]$rec.DisplayName } else { [string]$rec.Name }
                     if ($null -eq $match) {
-                        [void]$failed.Add(("Firewall rule '{0}' ({1}): Windows no longer has this rule" -f $label, $g))
-                        [void]$groupLeft.Add($rec)
+                        # Windows no longer has this rule (removed by an update or an uninstall), so
+                        # it can never be turned back on. It is cleared from the record and listed,
+                        # like a service that is not on this PC any more (16.0.2 review 3), instead
+                        # of "could not restore" on every Undo.
+                        [void]$gone.Add(("'{0}' ({1})" -f $label, $g))
                         continue
                     }
                     if ($seenLive -notcontains $match) { [void]$seenLive.Add($match); [void]$targets.Add(@{ Live = $match; Rec = $rec }) }
@@ -281,9 +317,19 @@ function Invoke-UndoHardening {
             }
         }
 
+        if ($gone.Count -gt 0) {
+            [void]$notes.Add(("Windows no longer has these firewall rules, so there was nothing to turn back on; Bastion took them out of its undo record: {0}." -f ($gone -join ", ")))
+        }
+
         # Firewall profiles (on, default inbound, default outbound), recorded by 16.0.2 and later.
         $profilePriors = @($undoData.FirewallProfilePriors | Where-Object { $_ })
         foreach ($fp in $profilePriors) {
+            if ($keepFirewallOn.ContainsKey([string]$fp.Name)) {
+                # The owner chose to keep it on: nothing to do, and nothing left to undo for it.
+                [void]$remaining.FirewallProfilePriors.Remove($fp)
+                [void]$notes.Add(("Windows Firewall for {0} networks was kept on with inbound blocked, as you chose. To change it: Windows Security > Firewall and network protection." -f $fp.Name))
+                continue
+            }
             try {
                 Set-NetFirewallProfile -Name ([string]$fp.Name) -Enabled ([string]$fp.Enabled) -DefaultInboundAction ([string]$fp.DefaultInboundAction) -DefaultOutboundAction ([string]$fp.DefaultOutboundAction) -ErrorAction Stop
                 $restored++

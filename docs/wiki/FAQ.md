@@ -62,7 +62,7 @@ Full handbook page: [Modular source layout](Modular-source). Technical detail: [
 
 ## Where does Bastion store files?
 
-A **data directory** shown on the main menu (prefer durable paths such as `C:\Temp\Bastion`; not wipe-prone `%TEMP%` when possible). Logs, config, session snapshots, and Apply undo data live there.  
+From 16.0.2: `%ProgramData%\Bastion` (normally `C:\ProgramData\Bastion`), shown on the main menu. Only SYSTEM and Administrators can open it. Logs, config, session snapshots, and Apply undo data live there. Older versions used `C:\Temp\Bastion`; 16.0.2 copies your records from there once, file by file, after checking each one.  
 Full inventory: [docs/DATA-DIRECTORY.md](https://github.com/jjames06/bastion-hardening/blob/main/docs/DATA-DIRECTORY.md).
 
 Deleting that folder does **not** un-harden Windows or remove browser enterprise policies.

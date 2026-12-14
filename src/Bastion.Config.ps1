@@ -49,131 +49,273 @@
 # Data directory discovery and path binding
 # -----------------------------------------------------------------------------
 
-function Get-BastionDataDirCandidates {
-    <#
-    .SYNOPSIS
-      Ordered list of possible Bastion data roots (existing-state discovery).
-    .DESCRIPTION
-      WHAT: Builds unique paths: C:\Temp\Bastion, ProgramData\Bastion,
-            LOCALAPPDATA\Bastion, TEMP\Bastion. Every candidate is a folder named Bastion.
-      WHY: Resolve-BastionLogDirectory reuses writable dirs that already hold state
-            before creating a brand-new store.
-      SECURITY (16.0.2): the legacy flat C:\Temp is no longer a data folder. Any signed-in
-            account can write files there and Bastion cannot lock it, so a standard account
-            could plant an undo record. Import-BastionLegacyTempState copies old files from it
-            once, after checking who owns them.
-      RETURN: [string[]] of candidate absolute paths (may not exist yet).
-      NOTES: %TEMP%\Bastion is last because wipe-prone (user temp cleanup).
-    #>
-    # Discovery order for existing state + durable fallbacks. %TEMP%\Bastion is last (wipe-prone).
-    $raw = @(
-        (Join-Path "C:\Temp" "Bastion"),
-        (Join-Path $env:ProgramData "Bastion"),
-        (Join-Path $env:LOCALAPPDATA "Bastion"),
-        (Join-Path $env:TEMP "Bastion")
-    )
-    $list = [System.Collections.Generic.List[string]]::new()
-    foreach ($c in $raw) {
-        if ([string]::IsNullOrWhiteSpace($c)) { continue }
-        if (-not $list.Contains($c)) { [void]$list.Add($c) }
-    }
-    return @($list)
-}
+# -----------------------------------------------------------------------------
+# One Bastion window at a time (16.0.2 review 3)
+# -----------------------------------------------------------------------------
+# The held mutex for this process (released by Windows when Bastion closes, even after a crash).
+$script:BastionInstanceMutex = $null
+$script:BastionInstanceMutexName = "Global\OperationLockedIn.Bastion.SingleInstance"
 
-function Test-BastionDirWritable {
+function Enter-BastionSingleInstance {
     <#
     .SYNOPSIS
-      True if Path exists or can be created and accepts a write probe file.
+      Make sure no other Bastion window is open on this PC (any signed-in user), so two windows
+      can never Apply, Undo or write records at the same time.
     .DESCRIPTION
-      WHAT: Creates directory if missing, writes then deletes a unique .tmp probe.
-      WHY: Prefer durable roots that actually work under the current token.
-      RETURN: [bool]. Never throws; catch returns $false.
+      WHAT: Creates or opens the named mutex Global\OperationLockedIn.Bastion.SingleInstance and
+            takes it without waiting. Global: one name for every session on the PC (Microsoft,
+            "Kernel object namespaces": an app that must run once across all sessions uses the
+            global namespace). Created with permissions for SYSTEM and Administrators only and
+            owner Administrators, so a standard account cannot open Bastion's lock.
+            A standard account can still create that name first (any process may create global
+            mutexes) to stop Bastion starting. That is detected (the lock is then not owned by
+            Administrators or SYSTEM, or cannot be opened) and the message says so; Bastion still
+            does not start, because it cannot rule out another Bastion window.
+            A lock left by a Bastion that crashed is "abandoned" and is simply taken over.
+      RETURN: @{ Ok = [bool]; Message = [string] or $null }. Never throws.
     #>
-    param([string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     try {
-        if (-not (Test-Path -LiteralPath $Path)) {
-            New-Item -Path $Path -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        $sec = New-Object System.Security.AccessControl.MutexSecurity
+        $sec.SetAccessRuleProtection($true, $false)
+        $sids = @(Get-BastionLockdownSids)
+        foreach ($sid in $sids) {
+            $sec.AddAccessRule((New-Object System.Security.AccessControl.MutexAccessRule($sid, [System.Security.AccessControl.MutexRights]::FullControl, "Allow")))
         }
-        $probe = Join-Path $Path ("bastion-write-test-{0}.tmp" -f [guid]::NewGuid().ToString("N"))
-        Set-Content -LiteralPath $probe -Value "ok" -ErrorAction Stop
-        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-        return $true
+        $sec.SetOwner($sids[1])
+        $created = $false
+        if ($PSVersionTable.PSEdition -eq "Desktop") {
+            $m = New-Object System.Threading.Mutex($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
+        } else {
+            $m = [System.Threading.MutexAcl]::Create($false, $script:BastionInstanceMutexName, [ref]$created, $sec)
+        }
+        if (-not $created) {
+            $owner = $null
+            try {
+                if ($PSVersionTable.PSEdition -eq "Desktop") { $o = $m.GetAccessControl() } else { $o = [System.Threading.ThreadingAclExtensions]::GetAccessControl($m) }
+                $owner = [string]$o.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+            } catch { $owner = $null }
+            if ($owner -and @("S-1-5-32-544", "S-1-5-18") -notcontains $owner) {
+                $m.Dispose()
+                return @{ Ok = $false; Message = ("Bastion did not start, and nothing on your PC was changed. Another program, running as {0}, is holding the name Bastion uses to make sure only one Bastion window is open. Restart the PC and start Bastion again. If this message comes back, tell us at https://www.operationlockedin.com/bastion." -f (Get-BastionAccountLabel -Sid $owner)) }
+            }
+        }
+        $got = $false
+        try { $got = $m.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $got = $true }
+        if (-not $got) {
+            $m.Dispose()
+            return @{ Ok = $false; Message = "Another Bastion window is already open on this PC (it may belong to another signed-in user). Bastion did not start here, so the two windows cannot change settings at the same time. Close this window, finish in the other one, then start Bastion again if you need it." }
+        }
+        $script:BastionInstanceMutex = $m
+        return @{ Ok = $true; Message = $null }
+    } catch [System.UnauthorizedAccessException] {
+        return @{ Ok = $false; Message = "Bastion did not start, and nothing on your PC was changed. Another program is holding the name Bastion uses to make sure only one Bastion window is open, and Bastion cannot open it. Restart the PC and start Bastion again. If this message comes back, tell us at https://www.operationlockedin.com/bastion." }
     } catch {
-        return $false
+        return @{ Ok = $false; Message = ("Bastion did not start, and nothing on your PC was changed. It could not check whether another Bastion window is open ({0}). Close any other Bastion window, then start Bastion again." -f $_.Exception.Message) }
     }
 }
 
-function Test-BastionStatePresent {
+function Get-BastionDataRoot {
     <#
     .SYNOPSIS
-      True if Dir already contains any Bastion durable state file.
+      Bastion's one data folder: %ProgramData%\Bastion (normally C:\ProgramData\Bastion).
     .DESCRIPTION
-      WHAT: Looks for Config, LastApply, BrowserPolicies-State, or Session JSON that passes
-            Test-BastionRecordFileTrusted (owned by Administrators, SYSTEM or TrustedInstaller,
-            and no other account can change it).
-      WHY: Prefer reusing a store that has real user history over a fresh empty path. A
-            folder holding only files another account planted must not win.
-      RETURN: [bool].
+      WHY (16.0.2 review 3): ProgramData is Windows' folder for program data that belongs to the
+            PC rather than one user (Microsoft, "KNOWNFOLDERID", FOLDERID_ProgramData). Bastion
+            runs only as administrator, so its records are per-machine, admin-only data. Up to
+            16.0.2 drafts Bastion used C:\Temp\Bastion (or %LOCALAPPDATA% / %TEMP%), which a
+            standard account could create first and keep a handle to.
+            ProgramData itself lets every user create folders in it, so Bastion never trusts an
+            existing ProgramData\Bastion without checking it (Initialize-BastionDataFolder).
+      SOURCE: the known folder from Windows ([Environment]::GetFolderPath), not the
+            %ProgramData% environment variable, which the process could inherit changed.
     #>
-    param([string]$Dir)
-    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
-    if (-not (Test-Path -LiteralPath $Dir)) { return $false }
-    foreach ($name in @("Bastion-Config.json", "Bastion-LastApply.json", "Bastion-BrowserPolicies-State.json", "Bastion-Session.json")) {
-        $p = Join-Path $Dir $name
-        if ((Test-Path -LiteralPath $p) -and (Test-BastionRecordFileTrusted -Path $p).Ok) { return $true }
+    $pd = $null
+    try { $pd = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData) } catch { $pd = $null }
+    if ([string]::IsNullOrWhiteSpace($pd)) { $pd = $env:ProgramData }
+    return (Join-Path $pd "Bastion")
+}
+
+# The only accounts allowed on Bastion's data folder itself (no other entries at all).
+$script:BastionDataFolderSids = @("S-1-5-18", "S-1-5-32-544")
+
+function Get-BastionDataFolderProblem {
+    <#
+    .SYNOPSIS
+      Why Bastion must not use this folder for its records, or $null when it may.
+    .DESCRIPTION
+      WHAT (read only: Get-Item and Get-Acl on the folder and each parent, drive root first):
+        - every part of the path exists and is a folder, not a link (junction, symbolic link or
+          any reparse point: a link could point Bastion at a folder another account controls);
+        - every part is owned by Administrators, SYSTEM or TrustedInstaller (or, for a parent,
+          the administrator running Bastion);
+        - no other account can delete, rename or change the permissions of a parent (delete,
+          delete child, change permissions, take ownership, generic write or all; "create files"
+          and "create folders" in a parent do not count, they cannot change the folder below;
+          ProgramData gives Users "create" by default);
+        - the folder itself does not inherit permissions, is owned by Administrators or SYSTEM,
+          and has rules ONLY for SYSTEM and Administrators (no other entry, allow or deny).
+      WHY: Records in this folder decide what Undo changes. 16.0.2 review 3: checking only the
+            record files let a planted folder, a junction, or a handle opened before Bastion
+            locked the folder pass.
+      RETURN: [string] plain-words reason or $null. Never throws (a folder that cannot be
+            checked is refused).
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $full = ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\')
+    } catch {
+        return ("Bastion could not read the path {0} ({1})" -f $Path, $_.Exception.Message)
     }
-    return $false
+    if ($full -notmatch '^[A-Za-z]:\\.') { return ("{0} is not a folder on a drive of this PC" -f $Path) }
+    $chain = [System.Collections.Generic.List[string]]::new()
+    [void]$chain.Add($full.Substring(0, 3))
+    $acc = $full.Substring(0, 2)
+    foreach ($seg in @($full.Substring(3) -split '\\' | Where-Object { $_ })) { $acc = $acc + '\' + $seg; [void]$chain.Add($acc) }
+    $me = Get-BastionElevatedUserSid
+    $trusted = @(); if ($me) { $trusted = @($me) }
+    $parentMask = [int64](0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    $rootMask = [int64]($parentMask -band (-bnot [int64]0x10000))
+    $last = $chain.Count - 1
+    for ($i = 0; $i -le $last; $i++) {
+        $p = $chain[$i]
+        $item = $null
+        try { $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop } catch { $item = $null }
+        if ($null -eq $item) { return ("the folder {0} does not exist" -f $p) }
+        if ($i -gt 0 -and ([int]$item.Attributes -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            return ("{0} is a link (junction or symbolic link) to another place" -f $p)
+        }
+        if (-not $item.PSIsContainer) { return ("{0} is a file, not a folder" -f $p) }
+        if ($i -lt $last) {
+            $mask = $(if ($i -eq 0) { $rootMask } else { $parentMask })
+            try {
+                $facts = Get-BastionFileAclFacts -Path $p -WriteMask $mask -TrustedSids $trusted
+            } catch {
+                return ("Bastion could not read who can change {0} ({1})" -f $p, $_.Exception.Message)
+            }
+            $owner = [string]$facts.OwnerSid
+            if ($i -gt 0 -and ([string]::IsNullOrWhiteSpace($owner) -or (@($script:BastionTrustedRecordSids) + $trusted) -notcontains $owner)) {
+                return ("the folder {0} above it is owned by {1}" -f $p, (Get-BastionAccountLabel -Sid $owner))
+            }
+            $writers = @($facts.Writers | Where-Object { $_ -and $_ -ne "S-1-3-0" })
+            if ($writers.Count -gt 0) {
+                return ("{0} can rename or change the folder {1} above it" -f (@($writers | ForEach-Object { Get-BastionAccountLabel -Sid ([string]$_) }) -join ", "), $p)
+            }
+            continue
+        }
+        # The data folder itself.
+        $acl = $null
+        try { $acl = Get-Acl -LiteralPath $p -ErrorAction Stop } catch {
+            return ("Bastion could not read the permissions of {0} ({1})" -f $p, $_.Exception.Message)
+        }
+        $owner = $null
+        try { $owner = [string]$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = $null }
+        if ([string]::IsNullOrWhiteSpace($owner) -or $script:BastionDataFolderSids -notcontains $owner) {
+            return ("it is owned by {0}, not by Administrators" -f (Get-BastionAccountLabel -Sid $owner))
+        }
+        if (-not $acl.AreAccessRulesProtected) { return "it takes its permissions from the folder above it, so other accounts may be able to change it" }
+        foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            if ($null -eq $rule) { continue }
+            $sid = [string]$rule.IdentityReference.Value
+            if ($script:BastionDataFolderSids -notcontains $sid) {
+                return ("{0} has permissions on it" -f (Get-BastionAccountLabel -Sid $sid))
+            }
+        }
+    }
+    return $null
+}
+
+function Test-BastionDataFolderTrusted {
+    <#
+    .SYNOPSIS
+      @{ Ok; Reason } for Get-BastionDataFolderProblem. Every record read and write calls this
+      first, so a folder changed after Bastion started is noticed before the record is used.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $problem = Get-BastionDataFolderProblem -Path $Path
+    return [PSCustomObject]@{ Ok = (-not $problem); Reason = $problem }
+}
+
+# Data folder checked this session (lower case), so a log line does not re-read permissions.
+$script:BastionDataFolderVerified = $null
+# Plain-words text from Initialize-BastionDataFolder for the start of the session (or $null).
+$script:BastionDataFolderNotice = $null
+
+function Initialize-BastionDataFolder {
+    <#
+    .SYNOPSIS
+      Make sure the data folder exists and is safe; create it with locked permissions if not.
+    .DESCRIPTION
+      WHAT: (1) Missing -> created with SYSTEM and Administrators full control only, inheritance
+            off, owner Administrators, all given AT CREATION (New-BastionProtectedDirectory),
+            then checked. (2) Present and safe -> used. (3) Present but NOT safe (another account
+            made it, a link, extra permissions) -> never adopted, never "fixed": it is renamed
+            to Bastion.untrusted-<yyyyMMdd-HHmmss> next to it (kept for support, nothing in it is
+            used or copied), a fresh folder is created and checked, and the reason is kept for
+            a plain message (BastionDataFolderNotice).
+      WHY: Locking a folder someone else created does not take back handles they already
+            opened (a handle keeps the rights it was granted), and a link sends Bastion's writes
+            elsewhere. A fresh folder created with its final permissions has neither problem.
+      FAILURE: Returns Ok false with plain words (what happened, nothing was changed, what to
+            do). Bastion then stops before it changes anything (fail closed).
+      RETURN: @{ Ok = [bool]; Path = [string]; Message = [string] or $null }. Never throws.
+    #>
+    param([string]$Path = (Get-BastionDataRoot))
+    $p = $Path.TrimEnd('\')
+    $key = $p.ToLowerInvariant()
+    $notice = $null
+    $failText = "Bastion stopped before changing anything on your PC. It could not set up its data folder {0} safely: {1}. Restart the PC and start Bastion again. If this message comes back, download Bastion again from https://www.operationlockedin.com/bastion and contact us there."
+    try {
+        $exists = $false
+        try { $exists = $null -ne (Get-Item -LiteralPath $p -Force -ErrorAction Stop) } catch { $exists = $false }
+        if ($exists) {
+            $check = Test-BastionDataFolderTrusted -Path $p
+            if ($check.Ok) {
+                $script:BastionDataFolderVerified = $key
+                return @{ Ok = $true; Path = $p; Message = $null }
+            }
+            $aside = "{0}.untrusted-{1}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss")
+            $n = 1
+            while (Test-Path -LiteralPath $aside) { $n++; $aside = "{0}.untrusted-{1}-{2}" -f $p, (Get-Date -Format "yyyyMMdd-HHmmss"), $n }
+            try {
+                Move-Item -LiteralPath $p -Destination $aside -ErrorAction Stop
+            } catch {
+                $script:BastionDataFolderVerified = $null
+                return @{ Ok = $false; Path = $p; Message = ($failText -f $p, ("a folder with that name is already there and Bastion does not trust it ({0}), and it could not be moved aside ({1})" -f $check.Reason, $_.Exception.Message)) }
+            }
+            $notice = ("Bastion found a folder {0} that it cannot trust: {1}. Another Windows account may have made it. Bastion renamed it to {2} and does not use anything in it; it is kept only for support. Bastion made a new data folder that only administrators can change." -f $p, $check.Reason, (Split-Path -Leaf $aside))
+        }
+        [void](New-BastionProtectedDirectory -Path $p -Kind Data)
+        $check2 = Test-BastionDataFolderTrusted -Path $p
+        if (-not $check2.Ok) {
+            $script:BastionDataFolderVerified = $null
+            return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $check2.Reason) }
+        }
+        $script:BastionDataFolderVerified = $key
+        if ($notice) { $script:BastionDataFolderNotice = $notice }
+        return @{ Ok = $true; Path = $p; Message = $notice }
+    } catch {
+        $script:BastionDataFolderVerified = $null
+        return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $_.Exception.Message) }
+    }
 }
 
 function Resolve-BastionLogDirectory {
     <#
     .SYNOPSIS
-      Choose the data directory for this launch (reuse state, else durable new).
+      The data folder for this launch: always %ProgramData%\Bastion, set up and checked by
+      Initialize-BastionDataFolder. $null (with the reason in BastionDataFolderNotice) when it
+      cannot be made safe; the caller then stops before changing anything.
     .DESCRIPTION
-      WHAT: (1) Among candidates with Bastion state, pick writable with newest
-            Bastion-Config.json mtime. (2) Else first writable preferredNew path.
-      WHY: Users moving between versions should keep undo/config; new installs
-            prefer C:\Temp\Bastion over wipeable %TEMP%.
-      SECURITY (16.0.2): only folders named Bastion are used (Bastion locks those to SYSTEM
-            and Administrators). The legacy flat C:\Temp is never chosen, even when it holds a
-            newer Bastion-Config.json: any signed-in account can write there.
-      RETURN: [string] path, or $null if nothing is writable.
-      SIDE EFFECTS: May create directories via Test-BastionDirWritable.
+      16.0.2 review 3: no other folder is ever used. Records an older version kept in
+      C:\Temp\Bastion, flat C:\Temp, %LOCALAPPDATA%\Bastion or %TEMP%\Bastion are copied in
+      file by file, after a trust check, by Import-BastionLegacyTempState.
     #>
-    # 1) Reuse a writable dir that already has Bastion state (prefer newest config).
-    # 2) Else create the first durable writable path (never invent Apply history).
-    $candidates = @(Get-BastionDataDirCandidates)
-    $withState = [System.Collections.Generic.List[object]]::new()
-    foreach ($c in $candidates) {
-        if ((Split-Path -Leaf ([string]$c).TrimEnd('\')) -ne "Bastion") { continue }
-        if (-not (Test-Path -LiteralPath $c)) { continue }
-        if (-not (Test-BastionStatePresent -Dir $c)) { continue }
-        if (-not (Test-BastionDirWritable -Path $c)) { continue }
-        $cfg = Join-Path $c "Bastion-Config.json"
-        $mtime = [datetime]::MinValue
-        if (Test-Path -LiteralPath $cfg) {
-            try { $mtime = (Get-Item -LiteralPath $cfg).LastWriteTimeUtc } catch {}
-        }
-        [void]$withState.Add([PSCustomObject]@{ Path = $c; Mtime = $mtime })
+    $r = Initialize-BastionDataFolder -Path (Get-BastionDataRoot)
+    if (-not $r.Ok) {
+        $script:BastionDataFolderNotice = $r.Message
+        return $null
     }
-    if ($withState.Count -gt 0) {
-        $best = $withState | Sort-Object Mtime -Descending | Select-Object -First 1
-        return $best.Path
-    }
-
-    # New store: durable first. Prefer C:\Temp\Bastion over wipeable %TEMP%. Never flat C:\Temp.
-    $preferredNew = @(
-        (Join-Path "C:\Temp" "Bastion"),
-        (Join-Path $env:ProgramData "Bastion"),
-        (Join-Path $env:LOCALAPPDATA "Bastion"),
-        (Join-Path $env:TEMP "Bastion")
-    )
-    foreach ($c in $preferredNew) {
-        if ([string]::IsNullOrWhiteSpace($c)) { continue }
-        if (Test-BastionDirWritable -Path $c) { return $c }
-    }
-    return $null
+    return $r.Path
 }
 
 function Bind-BastionDataPaths {
@@ -193,79 +335,130 @@ function Bind-BastionDataPaths {
     $script:cveUndoFile = Join-Path $LogDirectory "Bastion-CveUndo.json"
     $script:configFile = Join-Path $LogDirectory "Bastion-Config.json"
     $script:sessionFile = Join-Path $LogDirectory "Bastion-Session.json"
-    # A newly bound folder gets its own write probe (Ensure-BastionPaths).
-    $script:BastionDirProbedOk = $null
+    $script:BastionDataFolderVerified = $null
 }
 
-# Older versions could keep their data directly in this folder (no Bastion subfolder).
+# Older versions kept data in these places. The flat folder had no Bastion subfolder.
 $script:BastionLegacyFlatTempDir = "C:\Temp"
-# Written in the data folder after the one-time copy from the flat folder, so it never runs twice.
+# (Plain strings: loading the modules runs no commands; see tests/SafetyNet.Tests.ps1.)
+$script:BastionLegacyDataDirs = @(
+    "C:\Temp\Bastion",
+    $(if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA.TrimEnd('\') + "\Bastion" } else { $null }),
+    $(if ($env:TEMP) { $env:TEMP.TrimEnd('\') + "\Bastion" } else { $null })
+)
+# Written in the data folder after the one-time copy from the older folders, so it runs once.
 $script:BastionLegacyImportMarkerName = "Bastion-LegacyTempImport.json"
+# Files copied from an older folder (each one only after its own trust check).
+$script:BastionLegacyFileNames = @("Bastion-Config.json", "Bastion-LastApply.json", "Bastion-CveUndo.json", "Bastion-BrowserPolicies-State.json", "ms-msdt-follina-backup.reg")
+
+function Get-BastionLegacySourceDir {
+    <#
+    .SYNOPSIS
+      The older Bastion folder to copy from: the one (of C:\Temp\Bastion, %LOCALAPPDATA%\Bastion,
+      %TEMP%\Bastion) with a trusted Bastion-Config.json or Bastion-LastApply.json, newest
+      config first (the same choice older versions made). $null when none has one.
+    #>
+    $best = $null; $bestTime = [datetime]::MinValue
+    $dataDir = ([string]$script:Config.LogDirectory).TrimEnd('\')
+    foreach ($d in @($script:BastionLegacyDataDirs | Where-Object { $_ })) {
+        if ($d.TrimEnd('\') -ieq $dataDir) { continue }
+        if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+        $has = $false; $t = [datetime]::MinValue
+        foreach ($name in @("Bastion-Config.json", "Bastion-LastApply.json")) {
+            $f = Join-Path $d $name
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+            if (-not (Test-BastionRecordFileTrusted -Path $f).Ok) { continue }
+            $has = $true
+            if ($name -eq "Bastion-Config.json") { try { $t = (Get-Item -LiteralPath $f -Force).LastWriteTimeUtc } catch {} }
+        }
+        if ($has -and ($null -eq $best -or $t -gt $bestTime)) { $best = $d; $bestTime = $t }
+    }
+    return $best
+}
 
 function Import-BastionLegacyTempState {
     <#
     .SYNOPSIS
-      Once: copy Bastion's files from the old flat C:\Temp into the data folder, if Bastion owns them.
+      Once: copy Bastion's files from an older data folder into %ProgramData%\Bastion, file by
+      file, each only after it passes the trust check.
     .DESCRIPTION
-      WHAT: Looks in $script:BastionLegacyFlatTempDir for Bastion-Config.json,
-            Bastion-LastApply.json, Bastion-CveUndo.json and Bastion-BrowserPolicies-State.json.
-            Each one that the data folder does not have yet and that passes
-            Test-BastionRecordFileTrusted is copied in and locked to SYSTEM and Administrators.
-            A file that fails the check is not copied, and the message says why. The originals
-            are left where they are. A marker file in the data folder records that this ran.
-      WHY: 16.0.2 no longer uses flat C:\Temp as its data folder (any signed-in account can
-            write there), but people who used an older layout keep their settings and undo record.
+      WHAT: Sources, in order: the older Bastion folder older versions would have used
+            (Get-BastionLegacySourceDir), then the flat C:\Temp for anything still missing.
+            For each of Bastion-Config.json, Bastion-LastApply.json, Bastion-CveUndo.json,
+            Bastion-BrowserPolicies-State.json and ms-msdt-follina-backup.reg that the data folder
+            does not have yet: the file is opened once and checked through that same open
+            handle (Read-BastionTrustedRecordText: not a link, owned by Administrators, SYSTEM or
+            TrustedInstaller, nobody else can change it, nobody has it open for writing), and
+            the bytes read from that handle are written as a NEW file with locked permissions in
+            the data folder. Nothing is moved; trust is never carried over with a folder. A
+            file that fails is not copied and the message says why. Originals stay where they
+            are. A marker file records that this ran.
+      LIMIT (honest): a file in a folder a standard account could once write to can pass these
+            checks if that account wrote it through a handle it opened before an older Bastion
+            locked it. Undo therefore also asks before it would turn Windows Firewall off or
+            allow inbound connections by default (Invoke-UndoHardening).
       RETURN: [string[]] names copied (may be empty). Never throws.
     #>
-    $flat = [string]$script:BastionLegacyFlatTempDir
     $dataDir = [string]$script:Config.LogDirectory
-    if ([string]::IsNullOrWhiteSpace($flat) -or [string]::IsNullOrWhiteSpace($dataDir)) { return @() }
-    if ($flat.TrimEnd('\') -ieq $dataDir.TrimEnd('\')) { return @() }
+    if ([string]::IsNullOrWhiteSpace($dataDir)) { return @() }
     $marker = Join-Path $dataDir $script:BastionLegacyImportMarkerName
     if (Test-Path -LiteralPath $marker) { return @() }
+    $sources = @()
+    $legacyDir = $null
+    try { $legacyDir = Get-BastionLegacySourceDir } catch { $legacyDir = $null }
+    if ($legacyDir) { $sources += $legacyDir }
+    $flat = [string]$script:BastionLegacyFlatTempDir
+    if ($flat -and $flat.TrimEnd('\') -ine $dataDir.TrimEnd('\')) { $sources += $flat }
     $copied = [System.Collections.Generic.List[string]]::new()
     $refused = [System.Collections.Generic.List[string]]::new()
     $kept = [System.Collections.Generic.List[string]]::new()
     $failed = [System.Collections.Generic.List[string]]::new()
+    $from = [System.Collections.Generic.List[string]]::new()
     $seen = $false
     try {
-        foreach ($name in @("Bastion-Config.json", "Bastion-LastApply.json", "Bastion-CveUndo.json", "Bastion-BrowserPolicies-State.json")) {
-            $src = Join-Path $flat $name
-            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
-            $seen = $true
+        foreach ($name in $script:BastionLegacyFileNames) {
             $dest = Join-Path $dataDir $name
-            if (Test-Path -LiteralPath $dest) { [void]$kept.Add($name); continue }
-            $trust = Test-BastionRecordFileTrusted -Path $src
-            if (-not $trust.Ok) { [void]$refused.Add(("{0} ({1})" -f $name, $trust.Reason)); continue }
-            try {
-                Copy-Item -LiteralPath $src -Destination $dest -ErrorAction Stop
-                Set-BastionSensitiveFileAcl -Path $dest
-                [void]$copied.Add($name)
-            } catch {
-                [void]$failed.Add(("{0} ({1})" -f $name, $_.Exception.Message))
+            foreach ($src in $sources) {
+                $srcFile = Join-Path $src $name
+                if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) { continue }
+                $seen = $true
+                if (Test-Path -LiteralPath $dest) { [void]$kept.Add($name); break }
+                $read = Read-BastionTrustedRecordText -Path $srcFile -SkipFolderCheck
+                if ($read.State -ne "Ok") {
+                    [void]$refused.Add(("{0} in {1} ({2})" -f $name, $src, $read.Detail))
+                    continue
+                }
+                try {
+                    Write-BastionRecordFileAtomic -Path $dest -Bytes $read.Bytes
+                    [void]$copied.Add($name)
+                    if (-not $from.Contains($src)) { [void]$from.Add($src) }
+                } catch {
+                    [void]$failed.Add(("{0} ({1})" -f $name, $_.Exception.Message))
+                }
+                break
             }
         }
     } catch {
-        Write-Log ("Copying older files from {0} failed: {1}" -f $flat, $_.Exception.Message) -Level Warning -NoConsole
+        Write-Log ("Copying older Bastion files failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
         return @($copied)
     }
     if (-not $seen) { return @() }
     if ($copied.Count -gt 0) {
-        Write-Status ("Bastion now keeps its data only in {0}. It copied your files from the older folder {1} ({2}). The originals in {1} were left as they were." -f $dataDir, $flat, ($copied -join ", ")) "Info"
+        Write-Status ("Bastion now keeps its records in {0}, a folder only administrators can change. It copied {1} from the older folder {2}. The originals were left there; Bastion does not use them any more." -f $dataDir, ($copied -join ", "), ($from -join " and ")) "Info"
     }
     if ($kept.Count -gt 0) {
-        Write-Log ("Older copies in {0} were not used because {1} already has them: {2}" -f $flat, $dataDir, ($kept -join ", ")) -NoConsole
+        Write-Log ("Older copies were not used because {0} already has them: {1}" -f $dataDir, ($kept -join ", ")) -NoConsole
     }
     if ($refused.Count -gt 0) {
-        Write-Status ("Bastion did not copy these files from the older folder {0}, because another Windows account could have changed them: {1}. They were left where they were and Bastion does not use them. If you need settings from before an older Apply, use System Restore." -f $flat, ($refused -join "; ")) "Warn"
+        Write-Status ("Bastion did not copy these older files, because another Windows account could have changed them: {0}. They were left where they were and Bastion does not use them. Undo cannot reverse what they recorded; to go back to settings from before that older Apply, use System Restore." -f ($refused -join "; ")) "Warn"
     }
     if ($failed.Count -gt 0) {
         # Not marked done: the next start tries again.
-        Write-Status ("Bastion could not copy these files from the older folder {0}: {1}. Nothing was changed. Bastion tries again the next time it starts." -f $flat, ($failed -join "; ")) "Warn"
+        Write-Status ("Bastion could not copy these older files: {0}. Nothing was changed. Bastion tries again the next time it starts." -f ($failed -join "; ")) "Warn"
         return @($copied)
     }
     try {
-        $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = $flat; Copied = @($copied); NotCopied = @($refused); AlreadyPresent = @($kept) }
+        $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = @($sources); Copied = @($copied); NotCopied = @($refused); AlreadyPresent = @($kept) }
         Write-BastionRecordFileAtomic -Path $marker -Content ($note | ConvertTo-Json -Depth 4)
     } catch {
         Write-Log ("Could not write {0}: {1}" -f $marker, $_.Exception.Message) -Level Warning -NoConsole
@@ -273,57 +466,90 @@ function Import-BastionLegacyTempState {
     return @($copied)
 }
 
-# Data folder whose write probe passed this session (lower case), so Ensure-BastionPaths probes once.
-$script:BastionDirProbedOk = $null
+function Restore-BastionInterruptedRecords {
+    <#
+    .SYNOPSIS
+      At start: put back a record that a crash or power cut left only as its ReplaceFile backup
+      (<record>.replaced-<id>.tmp), if that backup passes the trust check.
+    .DESCRIPTION
+      WHY (16.0.2 review 3): Windows ReplaceFile first moves the old record to the backup name,
+            then moves the new one in. A stop between the two left no record at all, so the next
+            Undo said there was nothing to undo. Only a backup that passes
+            Read-BastionTrustedRecordText (in the checked data folder) is used; it is copied
+            back as a new locked file. Leftover "saving" temporary files are removed when the
+            record is present again. Nothing else is touched.
+      RETURN: [string[]] records put back. Never throws.
+    #>
+    $dir = [string]$script:Config.LogDirectory
+    $done = [System.Collections.Generic.List[string]]::new()
+    if ([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
+    foreach ($name in @("Bastion-LastApply.json", "Bastion-CveUndo.json", "Bastion-Config.json")) {
+        try {
+            $record = Join-Path $dir $name
+            $backups = @(Get-ChildItem -LiteralPath $dir -Filter ("{0}.replaced-*.tmp" -f $name) -File -Force -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+            if (-not (Test-Path -LiteralPath $record) -and $backups.Count -gt 0) {
+                $read = Read-BastionTrustedRecordText -Path $backups[0].FullName
+                if ($read.State -eq "Ok") {
+                    Write-BastionRecordFileAtomic -Path $record -Bytes $read.Bytes
+                    [void]$done.Add($name)
+                    Write-Log ("Put back {0} from {1} (left by an interrupted save)" -f $name, $backups[0].Name) -Level Warning -NoConsole
+                } else {
+                    Write-Log ("Did not put back {0} from {1}: {2}" -f $name, $backups[0].Name, $read.Detail) -Level Warning -NoConsole
+                    continue
+                }
+            }
+            if (Test-Path -LiteralPath $record) {
+                foreach ($tmp in @(Get-ChildItem -LiteralPath $dir -Filter ("{0}.*.tmp" -f $name) -File -Force -ErrorAction SilentlyContinue)) {
+                    if ($tmp.Name -notmatch '\.(replaced|saving)-[0-9a-f]{32}\.tmp$') { continue }
+                    try { Remove-Item -LiteralPath $tmp.FullName -Force -ErrorAction Stop } catch {}
+                }
+            }
+        } catch {
+            Write-Log ("Checking for an interrupted save of {0} failed: {1}" -f $name, $_.Exception.Message) -Level Warning -NoConsole
+        }
+    }
+    if ($done.Count -gt 0) {
+        Write-Status ("Bastion was stopped while saving last time. It put back the last complete copy of: {0}. Nothing on your PC was changed." -f ($done -join ", ")) "Info"
+    }
+    return @($done)
+}
 
 function Ensure-BastionPaths {
     <#
     .SYNOPSIS
-      Ensure data dirs exist and re-bind if the preferred root became unusable.
+      Make sure the data folder and its subfolders exist and the folder was checked this session.
     .DESCRIPTION
-      WHAT: Re-resolves if LogDirectory missing/unwritable; creates LogDirectory,
-            tempDir, and browser-policy-backups; fills sessionFile if empty.
-      WHY: Mid-session path loss (USB unplug, ACL change) should recover quietly.
-      RETURN: $true on success; $false after console ERROR (caller may exit).
-      ELEVATION: Creating under ProgramData typically needs admin.
+      WHAT: Runs on every log line, so it is cheap once the folder was checked: Test-Path only.
+            When the folder is not bound yet, or was not checked this session, or has gone
+            missing, it runs Initialize-BastionDataFolder (create with locked permissions, or
+            move an untrusted folder aside). The subfolders BastionInstallers and
+            browser-policy-backups are created with the same permissions at creation.
+            Every record read and write checks the folder again in full (Test-BastionDataFolderTrusted).
+      RETURN: $true on success; $false after a plain message (the caller stops before changing
+            anything).
     #>
     try {
-        # Re-resolve if preferred path became unusable mid-session. The write probe (a small
-        # file created and deleted) runs once per folder per session, not on every log line
-        # (16.0.2 review 2 nit); a folder that disappears is still noticed by Test-Path.
-        $dirKey = ([string]$script:Config.LogDirectory).TrimEnd('\').ToLowerInvariant()
-        $exists = Test-Path -LiteralPath $script:Config.LogDirectory
-        $probeOk = $exists -and ($script:BastionDirProbedOk -eq $dirKey)
-        if (-not $probeOk -and $exists) {
-            $probeOk = Test-BastionDirWritable -Path $script:Config.LogDirectory
+        $dir = [string]$script:Config.LogDirectory
+        if ([string]::IsNullOrWhiteSpace($dir)) {
+            $dir = Resolve-BastionLogDirectory
+            if (-not $dir) { throw [System.Exception]::new([string]$script:BastionDataFolderNotice) }
+            Bind-BastionDataPaths -LogDirectory $dir
         }
-        if (-not $probeOk) {
-            $script:BastionDirProbedOk = $null
-            $again = Resolve-BastionLogDirectory
-            if ($again) {
-                Bind-BastionDataPaths -LogDirectory $again
-            }
-        } else {
-            $script:BastionDirProbedOk = $dirKey
+        $key = $dir.TrimEnd('\').ToLowerInvariant()
+        if ($script:BastionDataFolderVerified -ne $key -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+            $r = Initialize-BastionDataFolder -Path $dir
+            if (-not $r.Ok) { throw [System.Exception]::new([string]$r.Message) }
+            if ($r.Message) { $script:BastionDataFolderNotice = $r.Message }
         }
-        $backupDir = Join-Path $script:Config.LogDirectory "browser-policy-backups"
-        foreach ($p in @($script:Config.LogDirectory, $script:tempDir, $backupDir)) {
-            if (-not (Test-Path -LiteralPath $p)) {
-                New-Item -Path $p -ItemType Directory -Force -ErrorAction Stop | Out-Null
-                # A folder created now has default (inherited) permissions: lock it again.
-                if ($p -eq $script:Config.LogDirectory) { Reset-BastionDirectoryAclState -Path $p }
-            }
+        foreach ($sub in @($script:tempDir, (Join-Path $dir "browser-policy-backups"))) {
+            if ($sub -and -not (Test-Path -LiteralPath $sub)) { [void](New-BastionProtectedDirectory -Path $sub -Kind Data) }
         }
-        # Lock the Bastion-owned data root so logs/session inherit SYSTEM+Admins.
-        # Never ACL a legacy flat C:\Temp (leaf is not "Bastion"). Runs on every log line, but
-        # Set-BastionSensitiveDirectoryAcl does the work once per folder per session.
-        Set-BastionSensitiveDirectoryAcl -Path $script:Config.LogDirectory
         if (-not $script:sessionFile) {
-            $script:sessionFile = Join-Path $script:Config.LogDirectory "Bastion-Session.json"
+            $script:sessionFile = Join-Path $dir "Bastion-Session.json"
         }
         return $true
     } catch {
-        Write-Host ("  ERROR: Cannot prepare Bastion data directory ({0}): {1}" -f $script:Config.LogDirectory, $_.Exception.Message) -ForegroundColor Red
+        Write-Host ("  ERROR: {0}" -f $_.Exception.Message) -ForegroundColor Red
         return $false
     }
 }
@@ -365,8 +591,8 @@ function Save-BrowserPolicyStateFile {
         foreach ($k in $script:BrowserEchLocks.Keys) {
             $data.EchLocks[$k] = [bool]$script:BrowserEchLocks[$k]
         }
-        ($data | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $path -Encoding utf8 -Force
-        Set-BastionSensitiveFileAcl -Path $path
+        # Locked at creation and swapped in, in the checked data folder (review 3).
+        Write-BastionRecordFileAtomic -Path $path -Content ($data | ConvertTo-Json -Depth 8)
         Write-Log ("Browser policy state saved: {0}" -f $path) -NoConsole
     } catch {
         Write-Log ("Browser policy state save failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
@@ -384,13 +610,14 @@ function Load-BrowserPolicyStateFile {
     #>
     # Restore last-change metadata only. Wanted modes live in Bastion-Config.json.
     $path = Get-BrowserPolicyStatePath
-    if (-not (Test-Path -LiteralPath $path)) { return }
-    if (-not (Test-BastionRecordFileTrusted -Path $path).Ok) {
-        Write-Log ("Browser policy state not used (another account owns or can change it): {0}" -f $path) -Level Warning -NoConsole
+    $st = Get-BastionJsonFileState -Path $path
+    if ($st.State -eq "Missing") { return }
+    if ($st.State -ne "Ok") {
+        Write-Log ("Browser policy state not used ({0}): {1}" -f $st.Detail, $path) -Level Warning -NoConsole
         return
     }
     try {
-        $data = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json
+        $data = $st.Data
         if ($data.LastChange) {
             $lc = $data.LastChange
             $script:BrowserPolicyLastChange = @{
@@ -451,11 +678,35 @@ function Write-BastionSessionSnapshot {
             HasLastApplyFile   = (Test-Path -LiteralPath $script:undoFile)
             Note = "Apply and Dry Run detect live Windows state. Bastion-LastApply.json is only written after a real Apply. Deleting this data directory just forces a clean seed next run - it does not invent prior hardening."
         }
-        ($data | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $script:sessionFile -Encoding utf8 -Force
-        Set-BastionSensitiveFileAcl -Path $script:sessionFile
+        Write-BastionRecordFileAtomic -Path $script:sessionFile -Content ($data | ConvertTo-Json -Depth 8)
         Write-Log ("Session snapshot written: {0}" -f $script:sessionFile) -NoConsole
     } catch {
         Write-Log ("Session snapshot failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+    }
+}
+
+function Test-BastionDefenderHealthTaskLocation {
+    <#
+    .SYNOPSIS
+      Warn when the optional daily Defender health task (it runs as SYSTEM) still starts a
+      script from outside the current data folder, for example C:\Temp\Bastion from an older
+      version. Read only (Get-ScheduledTask); never changes the task.
+    .DESCRIPTION
+      WHY (16.0.2 review 3): a script that runs as SYSTEM must live where only administrators can
+            change it. Reinstalling the task from Bastion writes the script into
+            %ProgramData%\Bastion and points the task there.
+    #>
+    try {
+        $path = $script:BastionDefenderHealthTaskPath; if (-not $path) { $path = "\" }
+        $name = $script:BastionDefenderHealthTaskName; if (-not $name) { $name = "BastionDefenderUpdateHealth" }
+        $task = Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction SilentlyContinue
+        if (-not $task) { return }
+        $dir = ([string]$script:Config.LogDirectory).TrimEnd('\')
+        $args0 = (@($task.Actions) | ForEach-Object { [string]$_.Arguments }) -join " "
+        if ($dir -and $args0.IndexOf($dir + "\", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
+        Write-Status ("The daily Defender health task that an older Bastion set up still runs a script from an older folder, as SYSTEM. To move it to {0}, a folder only administrators can change: Recovery (main menu 9) > 6 > Defender > 5, choose 5 to remove the task, then 4 to install it again." -f $dir) "Warn"
+    } catch {
+        Write-Log ("Could not check the Defender health task: {0}" -f $_.Exception.Message) -NoConsole
     }
 }
 
@@ -479,8 +730,17 @@ function Initialize-BastionDataStore {
         return $false
     }
 
-    # Older layout: copy Bastion's own files from flat C:\Temp once (after an owner check).
+    # The data folder was just set up: say so plainly if an untrusted one was moved aside.
+    if ($script:BastionDataFolderNotice) {
+        Write-Status $script:BastionDataFolderNotice "Warn"
+        $script:BastionDataFolderNotice = $null
+    }
+    # A save that a crash interrupted can leave only its backup copy: put it back (review 3).
+    [void](Restore-BastionInterruptedRecords)
+    # Older layouts: copy Bastion's own files in once, file by file, each after a trust check.
     [void](Import-BastionLegacyTempState)
+    # An older version's daily Defender task may still run a script from the old folder.
+    Test-BastionDefenderHealthTaskLocation
 
     $script:HadPriorConfig = Test-Path -LiteralPath $script:configFile
     $script:HadPriorApply  = Test-Path -LiteralPath $script:undoFile
@@ -618,10 +878,13 @@ function Write-BastionRecordFileAtomic {
     .SYNOPSIS
       Write a record file so a failed save never leaves a half-written or empty record.
     .DESCRIPTION
-      WHAT: Writes Content to <name>.saving-<id>.tmp in the same folder, locks that file down
-            (Set-BastionSensitiveFileAcl), then swaps it in: [IO.File]::Replace when the record
-            exists (Windows ReplaceFile, same volume), [IO.File]::Move when it does not. The
-            final file is locked down again, because Replace keeps the old file's permissions.
+      WHAT: Checks the data folder first (Test-BastionDataFolderTrusted: a record is only ever
+            written into the checked Bastion data folder). Writes Content (UTF-8) or Bytes to a
+            NEW file <name>.saving-<id>.tmp created with SYSTEM and Administrators permissions
+            given at creation (Write-BastionProtectedNewFile, review 3: no Out-File then Set-Acl),
+            flushed to disk, then swaps it in: [IO.File]::Replace when the record exists (Windows
+            ReplaceFile, same volume), [IO.File]::Move when it does not. The final file is
+            locked down again, because Replace keeps the old file's permissions.
       WHY: Out-File truncates first. A full disk, a power cut or Ctrl+C between the truncate
             and the end of the write left an empty or broken undo record, and with it no way
             to Undo the earlier Apply (16.0.2 review 2, S1).
@@ -632,16 +895,23 @@ function Write-BastionRecordFileAtomic {
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
-        [Parameter(Mandatory)][AllowEmptyString()][string]$Content
+        [AllowEmptyString()][string]$Content = "",
+        [byte[]]$Bytes = $null
     )
     $dir = Split-Path -Parent $Path
     $leaf = Split-Path -Leaf $Path
+    $folder = Test-BastionDataFolderTrusted -Path $dir
+    if (-not $folder.Ok) { throw ("the Bastion data folder {0} is not safe to write to ({1})" -f $dir, $folder.Reason) }
     $id = [guid]::NewGuid().ToString("N")
     $tmp = Join-Path $dir ("{0}.saving-{1}.tmp" -f $leaf, $id)
     $bak = Join-Path $dir ("{0}.replaced-{1}.tmp" -f $leaf, $id)
     try {
-        $Content | Out-File -LiteralPath $tmp -Encoding utf8 -Force -ErrorAction Stop
-        Set-BastionSensitiveFileAcl -Path $tmp
+        if ($null -ne $Bytes) {
+            $fs = New-BastionProtectedFileStream -Path $tmp
+            try { $fs.Write($Bytes, 0, $Bytes.Length); $fs.Flush($true) } finally { $fs.Dispose() }
+        } else {
+            Write-BastionProtectedNewFile -Path $tmp -Content $Content
+        }
         if (Test-Path -LiteralPath $Path) {
             try {
                 [System.IO.File]::Replace($tmp, $Path, $bak, $true)
@@ -881,9 +1151,9 @@ function Test-BastionRecordFileTrusted {
       RETURN: PSCustomObject @{ Ok = [bool]; Reason = [string] or $null }. Never throws: an ACL
             that cannot be read is not trusted.
     #>
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, $Security = $null)
     try {
-        $facts = Get-BastionFileAclFacts -Path $Path
+        $facts = Get-BastionFileAclFacts -Path $Path -Security $Security
     } catch {
         return [PSCustomObject]@{ Ok = $false; Reason = ("Bastion could not check who owns it ({0})" -f $_.Exception.Message) }
     }
@@ -899,86 +1169,83 @@ function Test-BastionRecordFileTrusted {
     return [PSCustomObject]@{ Ok = $true; Reason = $null }
 }
 
-# Data folder whose skipped directory ACL was already logged this session (see below).
-$script:BastionDirAclSkipNoted = $null
-# Data folders already locked (or tried and failed) this session, keyed by lower-case path.
-# Set-BastionSensitiveDirectoryAcl runs on every log line; the ACL only needs writing once.
-$script:BastionDirAclDone = @{}
-
-function Reset-BastionDirectoryAclState {
+function Read-BastionTrustedRecordText {
     <#
     .SYNOPSIS
-      Forget that a data folder was locked, so the next Ensure-BastionPaths locks it again.
+      Open a record file ONCE, check it through that open handle, and read it from that handle.
     .DESCRIPTION
-      WHY: Ensure-BastionPaths calls this when it has just created the folder (it was deleted
-            mid-session): a new folder starts with inherited permissions, not Bastion's.
+      WHAT: (1) Unless SkipFolderCheck (only for copying from an older folder), the folder it is
+            in must pass Test-BastionDataFolderTrusted. (2) The file must not be a link. (3) It is
+            opened for reading with sharing "read only", so nobody can write to it while Bastion
+            has it open, and the open fails if someone already has it open for writing.
+            (4) Owner and writers are read from that handle (Get-BastionStreamSecurity), not by
+            path again, and checked like Test-BastionRecordFileTrusted. (5) The bytes are read
+            from the same handle.
+      WHY (16.0.2 review 3): checking a file by path and then opening it by path again left a
+            gap in which the file could be swapped.
+      RETURN: PSCustomObject @{ State = Missing|Ok|Untrusted|Unreadable; Text; Bytes; Detail }.
+            Never throws.
     #>
-    param([Parameter(Mandatory)][string]$Path)
-    if ($null -eq $script:BastionDirAclDone) { $script:BastionDirAclDone = @{} }
-    $script:BastionDirAclDone.Remove($Path.TrimEnd('\').ToLowerInvariant())
-}
-
-function Set-BastionSensitiveDirectoryAcl {
-    <#
-    .SYNOPSIS
-      Restrict a Bastion-owned data folder to SYSTEM + Administrators, with inheritance.
-    .DESCRIPTION
-      WHAT: Same identities as Set-BastionSensitiveFileAcl (by SID), plus ContainerInherit
-            and ObjectInherit so new logs, backups, and JSON inherit the ACL. The owner is
-            set to Administrators: a standard user who created the folder before Bastion did
-            (for example C:\Temp\Bastion) would otherwise stay its owner and could rewrite the ACL.
-      WHY: C:\Temp\Bastion can otherwise be readable by local standard users.
-            Logs may name adapters; session JSON is posture, not a vault, but
-            still operator-private. Directory ACL is the extra control after
-            assessing DPAPI: we encrypt undo blobs, we do not encrypt logs.
-      SAFETY: Only runs when the folder leaf is "Bastion". Never ACL C:\Temp
-            (legacy flat layout) or an unrelated path.
-      PERFORMANCE: Called on every log line (Write-Log -> Ensure-BastionPaths). The ACL is
-            read and written once per folder per session; a folder Ensure-BastionPaths
-            creates anew is locked again (Reset-BastionDirectoryAclState).
-      RETURN: None. A failure is logged once per folder per session as a Warning and the
-            prior ACL is left as it was.
-    #>
-    param([Parameter(Mandatory)][string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path)) { return }
-    if ($null -eq $script:BastionDirAclDone) { $script:BastionDirAclDone = @{} }
-    $aclKey = $Path.TrimEnd('\').ToLowerInvariant()
-    if ($script:BastionDirAclDone.ContainsKey($aclKey)) { return }
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
-    $leaf = Split-Path -Leaf $Path
-    if ($leaf -ne "Bastion") {
-        # Runs on every log line (via Ensure-BastionPaths), so note the skip once per folder per session.
-        if ($script:BastionDirAclSkipNoted -ne $Path) {
-            $script:BastionDirAclSkipNoted = $Path
-            Write-Log ("Skipping directory ACL (not a Bastion-owned folder): {0}" -f $Path) -NoConsole
+    param([Parameter(Mandatory)][string]$Path, [switch]$SkipFolderCheck)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [PSCustomObject]@{ State = "Missing"; Text = $null; Bytes = $null; Detail = $null }
+    }
+    if (-not $SkipFolderCheck) {
+        $folder = Test-BastionDataFolderTrusted -Path (Split-Path -Parent $Path)
+        if (-not $folder.Ok) {
+            return [PSCustomObject]@{ State = "Untrusted"; Text = $null; Bytes = $null; Detail = ("the folder it is in is not safe: {0}" -f $folder.Reason) }
         }
-        return
     }
     try {
-        $acl = Get-Acl -LiteralPath $Path
-        $acl.SetAccessRuleProtection($true, $false)
-        foreach ($r in @($acl.Access)) {
-            try { [void]$acl.RemoveAccessRule($r) } catch {}
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (([int]$item.Attributes -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            return [PSCustomObject]@{ State = "Untrusted"; Text = $null; Bytes = $null; Detail = "it is a link to another file" }
         }
-        $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor `
-            [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-        $prop = [System.Security.AccessControl.PropagationFlags]::None
-        $sids = @(Get-BastionLockdownSids)
-        foreach ($sid in $sids) {
-            $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-                $sid, "FullControl", $inherit, $prop, "Allow"
-            )
-            $acl.AddAccessRule($rule)
-        }
-        $acl.SetOwner($sids[1])
-        # Mark first: Set-Acl or a log line below must never re-enter this work for the same folder.
-        $script:BastionDirAclDone[$aclKey] = $true
-        Set-Acl -LiteralPath $Path -AclObject $acl
     } catch {
-        $script:BastionDirAclDone[$aclKey] = $true
-        Write-Log ("Bastion could not restrict the Bastion data folder {0} to SYSTEM and Administrators ({1}). Bastion keeps working; its logs there may be readable by other users of this PC. Run Bastion from Bastion-Hardening.bat as an administrator to fix this." -f $Path, $_.Exception.Message) -Level Warning
+        return [PSCustomObject]@{ State = "Unreadable"; Text = $null; Bytes = $null; Detail = [string]$_.Exception.Message }
+    }
+    $fs = $null
+    try {
+        try {
+            $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        } catch {
+            $why = $_.Exception.Message
+            if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+            return [PSCustomObject]@{ State = "Unreadable"; Text = $null; Bytes = $null; Detail = ("it could not be opened, or another program has it open for writing ({0})" -f $why) }
+        }
+        $sec = $null
+        try { $sec = Get-BastionStreamSecurity -Stream $fs } catch {
+            return [PSCustomObject]@{ State = "Untrusted"; Text = $null; Bytes = $null; Detail = ("Bastion could not check who owns it ({0})" -f $_.Exception.Message) }
+        }
+        $trust = Test-BastionRecordFileTrusted -Path $Path -Security $sec
+        if (-not $trust.Ok) {
+            return [PSCustomObject]@{ State = "Untrusted"; Text = $null; Bytes = $null; Detail = [string]$trust.Reason }
+        }
+        if ($fs.Length -gt 16MB) {
+            return [PSCustomObject]@{ State = "Unreadable"; Text = $null; Bytes = $null; Detail = "the file is far larger than any Bastion record" }
+        }
+        $buf = New-Object byte[] ([int]$fs.Length)
+        $off = 0
+        while ($off -lt $buf.Length) {
+            $n = $fs.Read($buf, $off, $buf.Length - $off)
+            if ($n -le 0) { break }
+            $off += $n
+        }
+        $ms = New-Object System.IO.MemoryStream(, $buf)
+        $sr = New-Object System.IO.StreamReader($ms, (New-Object System.Text.UTF8Encoding($false)), $true)
+        $text = $sr.ReadToEnd()
+        $sr.Dispose()
+        return [PSCustomObject]@{ State = "Ok"; Text = $text; Bytes = $buf; Detail = $null }
+    } catch {
+        return [PSCustomObject]@{ State = "Unreadable"; Text = $null; Bytes = $null; Detail = [string]$_.Exception.Message }
+    } finally {
+        if ($fs) { $fs.Dispose() }
     }
 }
+
+# (16.0.2 review 3) Set-BastionSensitiveDirectoryAcl, which locked a data folder AFTER it existed,
+# is gone: the data folder is created with its permissions (Initialize-BastionDataFolder) and a
+# folder that fails the check is moved aside, never relocked and adopted.
 
 # -----------------------------------------------------------------------------
 # Undo file: DNS / RDP protected fields, save, read, previews
@@ -1175,18 +1442,23 @@ function Load-BastionConfig {
       SECURITY: Install roots validated via Test-SafeInstallRoot; EXE exceptions
             must exist as Leaf .exe paths; unknown section keys ignored.
     #>
-    if (-not (Test-Path -LiteralPath $script:configFile)) { return }
-    # Owner check first (16.0.2): a config another account owns or can change is not used. It is
-    # moved aside (kept for support) so Bastion starts from its defaults and saves a fresh one.
-    $trust = Test-BastionRecordFileTrusted -Path $script:configFile
-    if (-not $trust.Ok) {
+    # Owner check first (16.0.2), through one open handle (review 3): a config another account
+    # owns or can change is not used. It is moved aside (kept for support) so Bastion starts from
+    # its defaults and saves a fresh one.
+    $cfgState = Get-BastionJsonFileState -Path $script:configFile
+    if ($cfgState.State -eq "Missing") { return }
+    if ($cfgState.State -eq "Untrusted") {
         $aside = Backup-BastionUnreadableFile -Path $script:configFile -Tag "untrusted"
         $where = if ($aside) { ("It was moved to {0} for support." -f (Split-Path -Leaf $aside)) } else { "It could not be moved aside and was left as it is." }
-        Write-Status ("Bastion did not use its saved choices ({0}): {1}. Another Windows account may have written that file. Bastion starts with its default choices; nothing on your PC was changed. {2} Check your choices in main menu 4 before you run Apply." -f $script:configFile, $trust.Reason, $where) "Warn"
+        Write-Status ("Bastion did not use your saved choices ({0}): {1}. Another Windows account may have written that file. Bastion starts with its default choices for this session; nothing on your PC was changed. {2} Check your choices in main menu 4 before you run Apply." -f $script:configFile, $cfgState.Detail, $where) "Warn"
+        return
+    }
+    if ($cfgState.State -ne "Ok") {
+        Write-Status ("Bastion could not read your saved choices ({0}): {1}. Bastion starts with its default choices for this session; nothing on your PC was changed. Check your choices in main menu 4 before you run Apply." -f $script:configFile, $cfgState.Detail) "Warn"
         return
     }
     try {
-        $data = Get-Content -LiteralPath $script:configFile -Raw -ErrorAction Stop | ConvertFrom-Json
+        $data = $cfgState.Data
         if ($data.Sections) {
             foreach ($prop in $data.Sections.PSObject.Properties) {
                 if ($script:Sections.Contains($prop.Name)) {
@@ -1503,16 +1775,18 @@ function Save-UndoData($Data) {
       COMPAT: Reads files from 16.0 and 16.0.1 (no FirewallRulePriors; those groups stay
             whole-group records) and legacy plaintext RdpHostPrior (re-saved as DPAPI).
       SIDE EFFECTS: Overwrites undo file. Never invents file without caller Apply.
+      RETURN (16.0.2 review 3): $true only when the record was written; $false otherwise (with a
+            plain message). Apply changes nothing in a part whose record was not saved.
       SECURITY: Plaintext DNS/RDP priors never written. An earlier blob this Windows
             user cannot decrypt is kept as it is, never replaced by a later capture
             (another administrator may still restore it); no plaintext fallback.
     #>
-    if (-not (Ensure-BastionPaths)) { return }
+    if (-not (Ensure-BastionPaths)) { return $false }
     $hadRecord = $false
     try {
         if ($Data -isnot [hashtable]) {
             Write-Log "Save-UndoData expected hashtable" -Level Warning
-            return
+            return $false
         }
 
         # An undo file that exists but cannot be read is never treated as "no record": move it
@@ -1526,8 +1800,8 @@ function Save-UndoData($Data) {
             $problem = Get-BastionRecordProblemText -FileState $undoState
             $aside = Backup-BastionUnreadableFile -Path $script:undoFile -Tag $(if ($undoState.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
             if (-not $aside) {
-                Write-Status ("Bastion's earlier undo record ({0}) {1}, and it could not be moved aside, so it was left as it is. The undo record for this Apply was NOT saved: Undo cannot reverse this Apply. Use System Restore to go back if you need to." -f $script:undoFile, $problem) "Failed"
-                return
+                Write-Status ("Bastion's earlier undo record ({0}) {1}, and it could not be moved aside, so it was left as it is. The undo record for this Apply was NOT saved, so Bastion does not change the parts it could not record. System Restore can still take the PC back if you need it." -f $script:undoFile, $problem) "Failed"
+                return $false
             }
             Write-Status ("Bastion's earlier undo record {0}. It was moved to {1} for support. The new undo record covers this Apply only; for settings from before earlier Applies, use System Restore." -f $problem, (Split-Path -Leaf $aside)) "Warn"
         }
@@ -1655,10 +1929,12 @@ function Save-UndoData($Data) {
 
         $hadRecord = Test-Path -LiteralPath $script:undoFile
         Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($Data | ConvertTo-Json -Depth 10)
+        return $true
     } catch {
         $kept = ""
         if ($hadRecord) { $kept = " The earlier undo record was kept as it was." }
-        Write-Status ("Bastion could not save the undo record for this Apply ({0}).{1} The changes from this Apply stay in place, but Undo may not reverse them. Use System Restore to go back if you need to." -f $_.Exception.Message, $kept) "Failed"
+        Write-Status ("Bastion could not save the undo record for this Apply ({0}).{1} Bastion does not change the parts it could not record. System Restore can still take the PC back if you need it." -f $_.Exception.Message, $kept) "Failed"
+        return $false
     }
 }
 
@@ -1756,15 +2032,13 @@ function Get-BastionJsonFileState {
       RETURN: PSCustomObject @{ State; Data; Detail }. Never throws.
     #>
     param([string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        return [PSCustomObject]@{ State = "Missing"; Data = $null; Detail = $null }
-    }
-    $trust = Test-BastionRecordFileTrusted -Path $Path
-    if (-not $trust.Ok) {
-        return [PSCustomObject]@{ State = "Untrusted"; Data = $null; Detail = [string]$trust.Reason }
+    # One open handle: checked, then read (Read-BastionTrustedRecordText, review 3).
+    $read = Read-BastionTrustedRecordText -Path $Path
+    if ($read.State -ne "Ok") {
+        return [PSCustomObject]@{ State = $read.State; Data = $null; Detail = $read.Detail }
     }
     try {
-        $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
+        $raw = $read.Text
         if ([string]::IsNullOrWhiteSpace([string]$raw)) { throw "the file is empty" }
         $obj = $raw | ConvertFrom-Json -ErrorAction Stop
         if ($obj -isnot [System.Management.Automation.PSCustomObject]) { throw "the file does not hold a Bastion record" }
@@ -1804,6 +2078,10 @@ function Backup-BastionUnreadableFile {
     param([Parameter(Mandatory)][string]$Path, [ValidateSet("unreadable", "untrusted")][string]$Tag = "unreadable")
     try {
         $dir = Split-Path -Parent $Path
+        # Review 3: when the data folder itself fails its check, nothing in it is moved or
+        # written (the caller then saves nothing and says so).
+        $folder = Test-BastionDataFolderTrusted -Path $dir
+        if (-not $folder.Ok) { throw ("the Bastion data folder is not safe ({0})" -f $folder.Reason) }
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path)
         $ext = [System.IO.Path]::GetExtension($Path)
         $dest = Join-Path $dir ("{0}.{1}-{2}{3}" -f $stem, $Tag, (Get-Date -Format "yyyyMMdd-HHmmss"), $ext)
@@ -2195,6 +2473,52 @@ function Complete-BastionUndoRecordDnsPart {
 # and size, so Apply's check and the save after it, or two checks in one CVE run, ask once.
 $script:BastionLegacyRecordKept = @{}
 
+# One Apply (or DNS Apply, or CVE fix) at a time (16.0.2 review 3): the answer to the older-record
+# question is asked ONCE and used for both the undo record and the CVE undo record, and a "set
+# aside" waits here until the owner types YES. Cancel = nothing renamed.
+$script:BastionOlderRecordSession = $null
+
+function Start-BastionOlderRecordSession {
+    <#
+    .SYNOPSIS
+      Start a new Apply-style run: forget any earlier answer and any waiting "set aside".
+    #>
+    $script:BastionOlderRecordSession = @{ Answer = $null; Pending = [System.Collections.Generic.List[object]]::new() }
+}
+
+function Stop-BastionOlderRecordSession {
+    <#
+    .SYNOPSIS
+      End the run without renaming anything (cancel, or any early stop before YES).
+    #>
+    $script:BastionOlderRecordSession = $null
+}
+
+function Complete-BastionOlderRecordSession {
+    <#
+    .SYNOPSIS
+      After the owner typed YES (and before anything changes): set aside the older records the
+      owner chose Y for. RETURN @{ Ok; Message }. Not Ok: the caller must stop and change nothing.
+    #>
+    $s = $script:BastionOlderRecordSession
+    $script:BastionOlderRecordSession = $null
+    if ($null -eq $s -or $s.Pending.Count -eq 0) { return @{ Ok = $true; Message = $null } }
+    $done = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in @($s.Pending)) {
+        if (-not (Test-Path -LiteralPath $p.Path)) { continue }
+        try {
+            $dest = Get-BastionRetiredRecordPath -Path $p.Path
+            Move-Item -LiteralPath $p.Path -Destination $dest -ErrorAction Stop
+            Set-BastionSensitiveFileAcl -Path $dest
+            Write-Log ("Owner chose to set aside the {0}; set aside as {1}" -f $p.What, $dest) -NoConsole
+            [void]$done.Add(("The old {0} was set aside as {1} (kept for support)." -f $p.What, (Split-Path -Leaf $dest)))
+        } catch {
+            return @{ Ok = $false; Message = ("Nothing was changed. Bastion could not set the old {0} aside ({1}). Move the file {2} out of that folder (for example to your Desktop), then try again." -f $p.What, $_.Exception.Message, $p.Path) }
+        }
+    }
+    return @{ Ok = $true; Message = ($done -join " ") }
+}
+
 function Test-BastionRecordFromOlderVersion {
     <#
     .SYNOPSIS
@@ -2217,11 +2541,17 @@ function Resolve-BastionOlderVersionRecord {
       Ask the owner once whether an undo or CVE undo record from 16.0 or 16.0.1 was already used.
     .DESCRIPTION
       WHAT: For a record with work in it and no ApplyAccount, shows one question before the
-            YES prompt of Apply, Undo or the CVE fixes (16.0.2 review 2, BL1):
+            YES prompt of Apply, Undo or the CVE fixes (16.0.2 review 2, BL1; wording review 3):
               Y = set the old record aside (renamed to <name>.undone-<time>.json, locked down,
                   kept for support) and start fresh;
               N = keep using it (remembered for this record for the rest of the session);
               anything else re-asks; 12 invalid answers cancel.
+            Each answer says what it MEANS for Undo. If unsure, N is recommended: it keeps the
+            only way Bastion has to turn back on what that version turned off, and the owner can
+            still check each setting; Y throws that away for good (review 3).
+            -Defer (Apply, DNS Apply, CVE fixes): Y only queues the rename until the owner types
+            YES (Complete-BastionOlderRecordSession); cancel leaves the file as it was. Inside one
+            session the first answer is reused, so the owner is asked once.
       WHY: 16.0 and 16.0.1 kept the record after Undo. A later Apply merged under it, so the
             next Undo put back settings from before the FIRST cycle and undid changes the owner
             made since (for example turning Print Spooler back on). No setting on the PC can
@@ -2233,9 +2563,16 @@ function Resolve-BastionOlderVersionRecord {
     param(
         [Parameter(Mandatory)][ValidateSet("Undo", "Cve")][string]$Kind,
         [Parameter(Mandatory)][string]$Path,
-        $Data
+        $Data,
+        [switch]$Defer
     )
     if (-not (Test-BastionRecordFromOlderVersion -Data $Data)) { return @{ Ok = $true; Decision = "Current"; Message = $null } }
+    $what = $(if ($Kind -eq "Undo") { "undo record" } else { "CVE undo record" })
+    $session = $null
+    if ($Defer) {
+        if ($null -eq $script:BastionOlderRecordSession) { Start-BastionOlderRecordSession }
+        $session = $script:BastionOlderRecordSession
+    }
     $key = $Path
     try {
         $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
@@ -2247,19 +2584,33 @@ function Resolve-BastionOlderVersionRecord {
     $ver = ""
     try { $ver = [string]$Data.ScriptVersion } catch {}
     if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "16.0 or 16.0.1" }
-    Write-Host ""
-    if ($Kind -eq "Undo") {
-        Write-Host ("  Bastion found an undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
-        Write-Host "  Did you run Undo after your last Apply with that version?" -ForegroundColor Yellow
+    $answer = $null
+    if ($session -and $session.Answer) {
+        # Asked once per Apply: the same answer covers the undo record and the CVE undo record.
+        $answer = $session.Answer
     } else {
-        Write-Host ("  Bastion found a CVE undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
-        Write-Host "  Did you revert the CVE fixes (Recovery, main menu 9 > 7) after you last ran them with that version?" -ForegroundColor Yellow
+        Write-Host ""
+        if ($Kind -eq "Undo") {
+            Write-Host ("  Bastion found an undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
+            Write-Host "  That version did not mark its record as used after Undo, so Bastion cannot tell" -ForegroundColor Yellow
+            Write-Host "  whether you already ran Undo with it. You choose what happens to it:" -ForegroundColor Yellow
+        } else {
+            Write-Host ("  Bastion found a CVE undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
+            Write-Host "  That version did not mark its record as used after you reverted the CVE fixes, so" -ForegroundColor Yellow
+            Write-Host "  Bastion cannot tell whether you already reverted them. You choose what happens to it:" -ForegroundColor Yellow
+        }
+        Write-Host ""
+        Write-Host ("    N = keep the record (recommended if you are not sure). Undo can still turn back on what Bastion {0} turned off." -f $ver) -ForegroundColor White
+        Write-Host "        If you already ran Undo with that version, a later Undo may also reverse changes you made" -ForegroundColor White
+        Write-Host "        yourself since then (for example turn a service you switched off back on). Undo shows the list first." -ForegroundColor White
+        Write-Host ("    Y = set the record aside. Undo will no longer turn back on what Bastion {0} turned off; only" -f $ver) -ForegroundColor White
+        Write-Host "        System Restore can. Choose Y only if you are sure you already ran Undo. The file is kept for support." -ForegroundColor White
+        if ($Defer) {
+            Write-Host "  Nothing is changed until you type YES at the next step." -ForegroundColor DarkGray
+        }
+        $answer = Read-BastionExactYesNo -Prompt "  Type N or Y (capital letter)"
+        if ($session -and ($answer -ceq "N" -or $answer -ceq "Y")) { $session.Answer = $answer }
     }
-    Write-Host "    Y = yes, set the old record aside and start fresh (recommended if you are not sure: System Restore still works)." -ForegroundColor White
-    Write-Host "    N = no, keep using it." -ForegroundColor White
-    Write-Host "  (That version kept the record after Undo, so Bastion cannot tell by itself.)" -ForegroundColor DarkGray
-    $answer = Read-BastionExactYesNo -Prompt "  Type Y or N (capital letter)"
-    $what = $(if ($Kind -eq "Undo") { "undo record" } else { "CVE undo record" })
     if ($answer -ceq "N") {
         $script:BastionLegacyRecordKept[$key] = $true
         Write-Log ("Owner chose to keep the {0} from {1}: {2}" -f $what, $ver, $Path) -NoConsole
@@ -2267,7 +2618,11 @@ function Resolve-BastionOlderVersionRecord {
     }
     if ($answer -cne "Y") {
         Write-Log ("Question about the {0} from {1} was cancelled; nothing changed." -f $what, $ver) -NoConsole
-        return @{ Ok = $false; Decision = "Cancel"; Message = "Nothing was changed. No answer was given to the question about the older record; run it again and type Y or N." }
+        return @{ Ok = $false; Decision = "Cancel"; Message = "Nothing was changed. No answer was given to the question about the older record; run it again and type N or Y." }
+    }
+    if ($session) {
+        [void]$session.Pending.Add(@{ Path = $Path; What = ("{0} from {1}" -f $what, $ver) })
+        return @{ Ok = $true; Decision = "SetAside"; Message = ("The old {0} will be set aside (kept for support) when you type YES. If you cancel, it stays as it is." -f $what) }
     }
     try {
         $dest = Get-BastionRetiredRecordPath -Path $Path
@@ -2290,12 +2645,14 @@ function Test-BastionApplyUndoReady {
             untrusted record -> move it aside (kept for support) -> Ok with a message. If it
             cannot be moved, or the question is cancelled -> not Ok: Apply must stop before it
             changes anything.
+            -Defer: a "set aside" waits for YES (Complete-BastionOlderRecordSession).
       RETURN: @{ Ok = [bool]; Message = [string] or $null }.
     #>
+    param([switch]$Defer)
     $st = Read-BastionUndoRecordState
     if ($st.State -eq "Ok") {
         if (-not (Test-BastionUndoRecordHasWork -UndoData $st.Data)) { return @{ Ok = $true; Message = $null } }
-        $q = Resolve-BastionOlderVersionRecord -Kind Undo -Path $script:undoFile -Data $st.Data
+        $q = Resolve-BastionOlderVersionRecord -Kind Undo -Path $script:undoFile -Data $st.Data -Defer:$Defer
         if (-not $q.Ok) { return @{ Ok = $false; Message = ("Apply did not start. " + $q.Message) } }
         return @{ Ok = $true; Message = $q.Message }
     }

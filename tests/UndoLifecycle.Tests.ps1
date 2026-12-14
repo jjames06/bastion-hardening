@@ -148,7 +148,7 @@ Describe "Complete-BastionUndoRecord" {
     It "when the record can be neither renamed nor rewritten, it says plainly what to do" {
         Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
         Mock Move-Item { throw "file in use (test)" }
-        Mock Out-File { throw "access denied (test)" } -ParameterFilter { $LiteralPath -eq $script:undoFile -or $LiteralPath -like ($script:undoFile + ".saving-*") }
+        Mock Write-BastionProtectedNewFile { throw "access denied (test)" } -ParameterFilter { $Path -eq $script:undoFile -or $Path -like ($script:undoFile + ".saving-*") }
         $r = Complete-BastionUndoRecord -Remaining $null
         $r.Ok | Should -BeFalse
         $text = Get-ShownText
@@ -426,7 +426,7 @@ Describe "Recovery > Network 'Restore prior DNS now' takes the restored DNS out 
     It "when the record cannot be written it is left as it was and the message says what to do" {
         Save-UndoData (New-Rec -Dns (New-Snap "{11111111-2222-3333-4444-555555555555}" @("192.168.1.1")))
         $before = [System.IO.File]::ReadAllText($script:undoFile)
-        Mock Out-File { throw "disk full (test)" } -ParameterFilter { $LiteralPath -like ($script:undoFile + ".saving-*") }
+        Mock Write-BastionProtectedNewFile { throw "disk full (test)" } -ParameterFilter { $Path -like ($script:undoFile + ".saving-*") }
         (Complete-BastionUndoRecordDnsPart -Result @{ Restored = 1; Failed = @() }).Ok | Should -BeFalse
         [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
         (Get-ShownText) | Should -Match "Before your next Apply, move the file"

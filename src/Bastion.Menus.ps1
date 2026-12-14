@@ -1236,10 +1236,9 @@ function Show-Help {
 
     $r = Show-HelpPage -Title "HELP 12/13 - FILES AND LOGS" -Page 12 -Total $total -Lines @(
         ("## Directory (this session): {0}" -f $script:Config.LogDirectory),
-        "Created automatically on first elevated launch. Prefer durable paths over wipeable temp.",
-        "When the folder name is Bastion (C:\\Temp\\Bastion, ProgramData\\Bastion, ...), Bastion sets a SYSTEM + Administrators directory ACL with inheritance so logs and JSON are not world-readable. Bastion never uses the flat C:\\Temp folder itself (16.0.2): any account can write there.",
-        "Resolve order for existing state: C:\Temp\Bastion, legacy C:\Temp, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, then %TEMP%\Bastion (last).",
-        "New installs prefer C:\Temp\Bastion, then ProgramData, then LocalAppData, then legacy flat C:\Temp. %TEMP%\Bastion is last-resort only.",
+        "16.0.2: Bastion keeps everything in %ProgramData%\\Bastion (normally C:\\ProgramData\\Bastion). Only SYSTEM and Administrators can open or change it.",
+        "Bastion creates the folder with those permissions and checks it, and every folder above it, before each use: no links, owned by Administrators or SYSTEM, nobody else can rename or change it. A folder that fails is never used: Bastion renames it to Bastion.untrusted-<date> (kept for support), makes a new one and tells you. If it cannot, Bastion stops before changing anything.",
+        "Older versions used C:\\Temp\\Bastion, the flat C:\\Temp, %LOCALAPPDATA%\\Bastion or %TEMP%\\Bastion. On first start, 16.0.2 copies your Bastion files from there once, one file at a time, and only files that only administrators could change. Files that fail are left there and not used; for those settings use System Restore. The old folders are not deleted.",
         "Bastion-Config.json - section toggles, selected apps, install roots, per-browser wanted modes and ECH Yes/No flags, DNS provider, optional WowInstallRoots and StrictHandleExceptionPaths for custom game paths (seeded on first run; ECH defaults off).",
         "Bastion-Session.json - rewritten every launch: live browser posture vs wanted modes; proves the store is real. Not Apply history.",
         "Bastion-BrowserPolicies-State.json - wanted + live browser modes, ECH live/wanted, last policy change summary.",

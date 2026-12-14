@@ -122,9 +122,12 @@ Describe "Apply: an undo record from 16.0 or 16.0.1 (review 2, BL1 and R2-1)" {
         (Test-BastionApplyUndoReady).Ok | Should -BeTrue
         $t = Get-ShownText
         $t | Should -Match ([regex]::Escape("Bastion found an undo record from an older version (16.0.1)"))
-        $t | Should -Match "Did you run Undo after your last Apply with that version\?"
-        $t | Should -Match ([regex]::Escape("Y = yes, set the old record aside and start fresh (recommended if you are not sure: System Restore still works)"))
-        $t | Should -Match ([regex]::Escape("N = no, keep using it"))
+        # Review 3: each answer says what it means for Undo, and N (keep) is the one recommended.
+        $t | Should -Match ([regex]::Escape("N = keep the record (recommended if you are not sure). Undo can still turn back on what Bastion 16.0.1 turned off."))
+        $t | Should -Match ([regex]::Escape("a later Undo may also reverse changes you made"))
+        $t | Should -Match ([regex]::Escape("Y = set the record aside. Undo will no longer turn back on what Bastion 16.0.1 turned off"))
+        $t | Should -Match "Choose Y only if you are sure you already ran Undo"
+        $t | Should -Not -Match "Y = yes, set the old record aside and start fresh \(recommended"
         (Test-BastionApplyUndoReady).Ok | Should -BeTrue
         Should -Invoke Read-Host -Times 1 -Exactly -Because "the answer N is remembered for this record in this session"
     }
@@ -225,7 +228,7 @@ Describe "Undo: an undo record from 16.0 or 16.0.1" {
         Should -Invoke Read-ConfirmYes -Times 0 -Exactly
         (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 1
         $t = Get-ShownText
-        $t | Should -Match "Did you run Undo after your last Apply with that version\?"
+        $t | Should -Match "whether you already ran Undo with it"
         $t | Should -Match "kept for support"
         $t | Should -Match "Nothing was changed"
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
@@ -261,6 +264,91 @@ Describe "Undo: an undo record from 16.0 or 16.0.1" {
     }
 }
 
+Describe "Apply-style runs: the older record is set aside only after YES, and asked about once (review 3)" {
+    BeforeEach { Clear-TestDataFiles; Stop-BastionOlderRecordSession }
+    AfterEach { Stop-BastionOlderRecordSession }
+
+    It "Y with -Defer renames nothing before YES and says so; Complete (after YES) sets it aside" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        $before = [System.IO.File]::ReadAllText($script:undoFile)
+        Set-Answers @("Y")
+        Start-BastionOlderRecordSession
+        $r = Test-BastionApplyUndoReady -Defer
+        $r.Ok | Should -BeTrue
+        $r.Message | Should -Match "when you type YES"
+        $r.Message | Should -Match "If you cancel, it stays as it is"
+        (Get-ShownText) | Should -Match "Nothing is changed until you type YES"
+        [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+        (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 0
+        $done = Complete-BastionOlderRecordSession
+        $done.Ok | Should -BeTrue
+        $done.Message | Should -Match "kept for support"
+        Test-Path -LiteralPath $script:undoFile | Should -BeFalse
+        (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 1
+    }
+
+    It "cancel before YES leaves everything as it was" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        $before = [System.IO.File]::ReadAllText($script:undoFile)
+        Set-Answers @("Y")
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        Stop-BastionOlderRecordSession
+        (Complete-BastionOlderRecordSession).Ok | Should -BeTrue -Because "nothing is waiting after a cancel"
+        [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+        (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 0
+    }
+
+    It "asks once per Apply when both the undo record and the CVE undo record are from 16.0" {
+        Write-LegacyRecord -Version "16.0" -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        Write-LegacyCveRecord -Version "16.0"
+        Set-Answers @("Y")
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        (Test-BastionCveUndoReady -Defer).Ok | Should -BeTrue
+        Should -Invoke Read-Host -Times 1 -Exactly
+        (Complete-BastionOlderRecordSession).Ok | Should -BeTrue
+        (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 1
+        (Get-TestSiblings "Bastion-CveUndo.undone-*.json").Count | Should -Be 1
+    }
+
+    It "N once covers both records too, and nothing is renamed" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        Write-LegacyCveRecord
+        Set-Answers @("N")
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        (Test-BastionCveUndoReady -Defer).Ok | Should -BeTrue
+        Should -Invoke Read-Host -Times 1 -Exactly
+        (Complete-BastionOlderRecordSession).Ok | Should -BeTrue
+        Test-Path -LiteralPath $script:undoFile | Should -BeTrue
+        Test-Path -LiteralPath (Get-BastionCveUndoPath) | Should -BeTrue
+    }
+
+    It "a rename that fails after YES stops (fail closed) and says what to do" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        Set-Answers @("Y")
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        Mock Move-Item { throw "file in use (test)" }
+        $done = Complete-BastionOlderRecordSession
+        $done.Ok | Should -BeFalse
+        $done.Message | Should -Match "Nothing was changed"
+        $done.Message | Should -Match ([regex]::Escape($script:undoFile))
+    }
+
+    It "a new run asks again (the answer is for one Apply only)" {
+        Write-LegacyRecord -Services @([PSCustomObject]@{ Name = "Spooler"; Original = "Automatic" })
+        Set-Answers @("Y", "Y")
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        Stop-BastionOlderRecordSession
+        Start-BastionOlderRecordSession
+        (Test-BastionApplyUndoReady -Defer).Ok | Should -BeTrue
+        Should -Invoke Read-Host -Times 2 -Exactly
+    }
+}
+
 Describe "CVE fixes and CVE revert: a CVE undo record from 16.0 or 16.0.1 (review 2, R2-2)" {
     BeforeEach { Clear-TestDataFiles }
 
@@ -273,7 +361,7 @@ Describe "CVE fixes and CVE revert: a CVE undo record from 16.0 or 16.0.1 (revie
         (Get-TestSiblings "Bastion-CveUndo.undone-*.json").Count | Should -Be 1
         $t = Get-ShownText
         $t | Should -Match ([regex]::Escape("Bastion found a CVE undo record from an older version (16.0.1)"))
-        $t | Should -Match "Did you revert the CVE fixes"
+        $t | Should -Match "whether you already reverted them"
         Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = [PSCustomObject]@{ Path = $script:WdKey; Name = "UseLogonCredential"; Prior = 5 } }) | Should -BeTrue
         [int](@((Get-BastionCveUndo).Items)[0].Data.Prior) | Should -Be 5
     }

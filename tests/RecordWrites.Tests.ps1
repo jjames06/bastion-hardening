@@ -42,14 +42,14 @@ BeforeAll {
         if ($Rdp) { $h.RdpHostPrior = $Rdp; $h.RdpHostLocked = $true }
         $h
     }
-    # Out-File opens its target with truncate, then writes: simulate a disk that fills up after the truncate.
+    # Simulate a disk that fills up part way through writing the new (temporary) file.
     function Use-FailingWrite {
         param([string]$Target)
         $script:FailTarget = $Target
-        Mock Out-File {
-            [System.IO.File]::WriteAllText($LiteralPath, '{"Timestamp":"x","Disab')
+        Mock Write-BastionProtectedNewFile {
+            [System.IO.File]::WriteAllText($Path, '{"Timestamp":"x","Disab')
             throw "There is not enough space on the disk."
-        } -ParameterFilter { $LiteralPath -eq $script:FailTarget -or $LiteralPath -like ($script:FailTarget + ".saving-*") }
+        } -ParameterFilter { $Path -eq $script:FailTarget -or $Path -like ($script:FailTarget + ".saving-*") }
     }
 }
 
@@ -71,14 +71,25 @@ Describe "Record writes are atomic (review 2, S1 and R2-3)" {
         $t | Should -Match "earlier undo record"
     }
 
-    It "the new record is written and locked down (temporary file and final file both get the ACL)" {
+    It "the new record is written through a file created locked (review 3: never Out-File then Set-Acl)" {
         Mock Set-Acl { }
+        Mock Out-File { throw "records are never written with Out-File (test)" } -ParameterFilter { $LiteralPath -like "*Bastion-LastApply.json*" }
         Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
         Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "Fax"; Original = "Manual" }))
         @((Read-BastionUndoData).DisabledServices.Name) | Should -Be @("RemoteRegistry", "Fax")
-        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -eq $script:undoFile } -Times 2 -Exactly
-        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -like "*Bastion-LastApply.json.saving-*.tmp" } -Times 2 -Exactly
+        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -like "*Bastion-LastApply.json.saving-*.tmp" } -Times 0 -Exactly -Because "the temporary file has its permissions from creation"
+        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -eq $script:undoFile } -Times 2 -Exactly -Because "the final file is locked again (ReplaceFile keeps the old file's permissions)"
         Get-LeftoverTempFiles | Should -BeNullOrEmpty
+    }
+
+    It "never writes a record when the data folder fails its check, and says so" {
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
+        $before = [System.IO.File]::ReadAllText($script:undoFile)
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "a link (test)" } }
+        (Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "Fax"; Original = "Manual" }))) | Should -BeFalse
+        [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+        (Get-ShownText) | Should -Match "NOT saved"
+        Should -Invoke Move-Item -Times 0 -Exactly -Because "nothing in an unsafe folder is moved or written"
     }
 
     It "a failed write after Undo keeps the file and says to move it before the next Apply" {

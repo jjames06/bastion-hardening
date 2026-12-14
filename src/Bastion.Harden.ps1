@@ -629,14 +629,12 @@ function Install-BastionDefenderHealthTask {
       Undo implications:
         Uninstall-BastionDefenderHealthTask (Recovery option 5).
     #>
+    # The task runs this script as SYSTEM, so it lives only in the checked data folder and is
+    # written as a new locked file (16.0.2 review 3; never C:\Temp\Bastion).
+    if (-not (Ensure-BastionPaths)) { throw "the Bastion data folder is not ready" }
     $dir = $script:Config.LogDirectory
-    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "C:\Temp\Bastion" }
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
     $scriptPath = Join-Path $dir "Bastion-DefenderUpdateHealth.ps1"
-    $utf8 = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($scriptPath, (Get-BastionDefenderHealthTaskScriptText), $utf8)
+    Write-BastionRecordFileAtomic -Path $scriptPath -Content (Get-BastionDefenderHealthTaskScriptText)
     $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arg = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $scriptPath
     $action = New-ScheduledTaskAction -Execute $psExe -Argument $arg

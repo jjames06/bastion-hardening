@@ -7,7 +7,8 @@
 #       it, old flat C:\Temp files are copied only after that check, and every value in a record
 #       is checked before Undo would use it.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).
-# Calls: Resolve-BastionLogDirectory (candidates mocked to TestDrive), Import-BastionLegacyTempState,
+# Calls: Get-BastionDataRoot, Resolve-BastionLogDirectory (Initialize mocked), Import-BastionLegacyTempState,
+#        Restore-BastionInterruptedRecords,
 #        Get-BastionFileAclFacts (real, read only, on a TestDrive file), Test-BastionRecordFileTrusted,
 #        Get-BastionJsonFileState, Save-UndoData, Test-BastionApplyUndoReady, Save-BastionCveUndo,
 #        Test-BastionCveUndoReady, Get-BastionCveUndo, Load-BastionConfig, Read-BastionUndoRecordState,
@@ -75,57 +76,61 @@ BeforeAll {
 
 AfterAll { Remove-BastionTestSafetyNetStubs }
 
-Describe "The data folder is never the flat C:\Temp (review 2, R2-5)" {
+Describe "The data folder is always %ProgramData%\Bastion (review 3)" {
     BeforeEach { Clear-TestDataFiles }
 
-    It "the candidate list has only folders named Bastion" {
-        foreach ($c in @(Get-BastionDataDirCandidates)) { (Split-Path -Leaf $c) | Should -Be "Bastion" }
+    It "is the ProgramData known folder from Windows plus Bastion, never C:\Temp" {
+        $expected = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) "Bastion"
+        Get-BastionDataRoot | Should -Be $expected
+        Get-BastionDataRoot | Should -Not -Match '(?i)\\Temp(\\|$)'
     }
 
-    It "Resolve-BastionLogDirectory skips a flat folder even when it holds a newer config (reviewer test)" {
-        $temp = Join-Path $TestDrive "Temp"
-        $locked = Join-Path $temp "Bastion"
-        New-Item -ItemType Directory -Path $locked -Force | Out-Null
-        '{}' | Out-File -LiteralPath (Join-Path $locked "Bastion-Config.json") -Encoding utf8
-        '{}' | Out-File -LiteralPath (Join-Path $temp "Bastion-Config.json") -Encoding utf8
-        (Get-Item -LiteralPath (Join-Path $temp "Bastion-Config.json")).LastWriteTimeUtc = [datetime]::UtcNow.AddYears(5)
-        Mock Get-BastionDataDirCandidates { @($locked, $temp) }
-        Resolve-BastionLogDirectory | Should -Be $locked -Because "flat C:\Temp gets no ACL and any signed-in user can write files there"
+    It "Resolve-BastionLogDirectory sets up only that folder" {
+        Mock Initialize-BastionDataFolder { @{ Ok = $true; Path = $Path; Message = $null } }
+        Resolve-BastionLogDirectory | Should -Be (Get-BastionDataRoot)
+        Should -Invoke Initialize-BastionDataFolder -Times 1 -Exactly -ParameterFilter { $Path -eq (Get-BastionDataRoot) }
     }
 
-    It "a Bastion folder holding only files another account planted does not win" {
-        $planted = Join-Path $TestDrive "P1\Bastion"
-        $mine = Join-Path $TestDrive "P2\Bastion"
-        foreach ($d in @($planted, $mine)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
-        '{}' | Out-File -LiteralPath (Join-Path $planted "Bastion-Config.json") -Encoding utf8
-        '{}' | Out-File -LiteralPath (Join-Path $mine "Bastion-Config.json") -Encoding utf8
-        (Get-Item -LiteralPath (Join-Path $planted "Bastion-Config.json")).LastWriteTimeUtc = [datetime]::UtcNow.AddYears(5)
-        Use-PlantedFacts -Like (Join-Path $planted "*")
-        Mock Get-BastionDataDirCandidates { @($planted, $mine) }
-        Resolve-BastionLogDirectory | Should -Be $mine
+    It "Resolve-BastionLogDirectory returns nothing (fail closed) and keeps the plain reason when the folder cannot be made safe" {
+        Mock Initialize-BastionDataFolder { @{ Ok = $false; Path = $Path; Message = "Bastion stopped before changing anything on your PC. (test)" } }
+        Resolve-BastionLogDirectory | Should -BeNullOrEmpty
+        $script:BastionDataFolderNotice | Should -Match "stopped before changing anything"
+        $script:BastionDataFolderNotice = $null
     }
 }
 
-Describe "Old files in the flat C:\Temp are copied once, only when Bastion owns them" {
+Describe "Old files from older Bastion folders are copied once, file by file, only when Bastion owns them (review 3)" {
     BeforeEach {
         Clear-TestDataFiles
         New-Item -ItemType Directory -Path $script:BastionLegacyFlatTempDir -Force | Out-Null
+        foreach ($d in @($script:BastionLegacyDataDirs)) {
+            if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force }
+        }
     }
 
-    It "copies Bastion's own files into the data folder, locks them, leaves the originals and says so" {
-        Mock Set-Acl { }
+    It "copies Bastion's own files into the data folder as new files, leaves the originals and says so" {
         '{"Version":"16.0"}' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-Config.json") -Encoding utf8
         '{"ScriptVersion":"16.0","DisabledServices":[]}' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-LastApply.json") -Encoding utf8
         $copied = @(Import-BastionLegacyTempState)
         $copied | Should -Be @("Bastion-Config.json", "Bastion-LastApply.json")
         Test-Path -LiteralPath $script:configFile | Should -BeTrue
-        Test-Path -LiteralPath $script:undoFile | Should -BeTrue
+        (Get-Content -LiteralPath $script:undoFile -Raw) | Should -Match '"16.0"'
         Test-Path -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-LastApply.json") | Should -BeTrue -Because "the originals stay where they were"
-        Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -eq $script:undoFile } -Times 1 -Exactly
+        Should -Invoke Set-Acl -Times 0 -Exactly -ParameterFilter { $LiteralPath -like "*.saving-*.tmp" } -Because "the copy is written to a new file created with its permissions, not locked afterwards"
         $t = Get-ShownText
-        $t | Should -Match "copied your files from the older folder"
+        $t | Should -Match "copied Bastion-Config.json, Bastion-LastApply.json from the older folder"
         $t | Should -Match "originals"
-        Assert-BastionNoSystemChange -Except @("Set-Acl", "Write-EventLog", "New-EventLog")
+        Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
+    }
+
+    It "prefers the older Bastion folder (C:\Temp\Bastion in real use) and fills gaps from the flat folder" {
+        $old = @($script:BastionLegacyDataDirs)[0]
+        New-Item -ItemType Directory -Path $old -Force | Out-Null
+        '{"from":"bastion-folder"}' | Out-File -LiteralPath (Join-Path $old "Bastion-Config.json") -Encoding utf8
+        '{"from":"flat"}' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-Config.json") -Encoding utf8
+        '{"ScriptVersion":"16.0","DisabledServices":[]}' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-LastApply.json") -Encoding utf8
+        @(Import-BastionLegacyTempState) | Should -Be @("Bastion-Config.json", "Bastion-LastApply.json")
+        (Get-Content -LiteralPath $script:configFile -Raw) | Should -Match "bastion-folder"
     }
 
     It "does not copy a file another account owns or can change, says why, and leaves it" {
@@ -134,8 +139,17 @@ Describe "Old files in the flat C:\Temp are copied once, only when Bastion owns 
         @(Import-BastionLegacyTempState).Count | Should -Be 0
         Test-Path -LiteralPath $script:undoFile | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "Bastion-LastApply.json") | Should -BeTrue
-        (Get-ShownText) | Should -Match "did not copy these files from the older folder"
+        $t = Get-ShownText
+        $t | Should -Match "did not copy these older files"
+        $t | Should -Match "System Restore"
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
+    }
+
+    It "does not copy an older Follina backup another account can change (it is imported as administrator)" {
+        'Windows Registry Editor Version 5.00' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "ms-msdt-follina-backup.reg") -Encoding utf8
+        Use-PlantedFacts -Like (Join-Path $script:BastionLegacyFlatTempDir "*")
+        @(Import-BastionLegacyTempState).Count | Should -Be 0
+        Test-Path -LiteralPath (Join-Path (Split-Path -Parent $script:undoFile) "ms-msdt-follina-backup.reg") | Should -BeFalse
     }
 
     It "runs only once (marker) and never overwrites a file the data folder already has" {
@@ -149,10 +163,44 @@ Describe "Old files in the flat C:\Temp are copied once, only when Bastion owns 
         Test-Path -LiteralPath $script:configFile | Should -BeFalse
     }
 
-    It "does nothing (no marker, no message) when the flat folder has no Bastion files" {
+    It "does nothing (no marker, no message) when no older folder has Bastion files" {
         @(Import-BastionLegacyTempState).Count | Should -Be 0
         Test-Path -LiteralPath (Join-Path (Split-Path -Parent $script:undoFile) "Bastion-LegacyTempImport.json") | Should -BeFalse
         $script:Shown.Count | Should -Be 0
+    }
+}
+
+Describe "A save that a crash interrupted is put back at start (review 3, item 7)" {
+    BeforeEach { Clear-TestDataFiles }
+
+    It "puts back the record from its ReplaceFile backup when only the backup is left" {
+        $bak = "{0}.replaced-{1}.tmp" -f $script:undoFile, ([guid]::NewGuid().ToString("N"))
+        '{"ScriptVersion":"16.0.2","Timestamp":"t"}' | Out-File -LiteralPath $bak -Encoding utf8
+        @(Restore-BastionInterruptedRecords) | Should -Be @("Bastion-LastApply.json")
+        (Get-Content -LiteralPath $script:undoFile -Raw) | Should -Match '"16.0.2"'
+        Test-Path -LiteralPath $bak | Should -BeFalse -Because "the leftover backup is removed once the record is back"
+        (Get-ShownText) | Should -Match "stopped while saving last time"
+    }
+
+    It "does not put back a backup another account owns or can change" {
+        $bak = "{0}.replaced-{1}.tmp" -f $script:undoFile, ([guid]::NewGuid().ToString("N"))
+        '{"ScriptVersion":"16.0.2"}' | Out-File -LiteralPath $bak -Encoding utf8
+        Use-PlantedFacts -Like $bak
+        @(Restore-BastionInterruptedRecords).Count | Should -Be 0
+        Test-Path -LiteralPath $script:undoFile | Should -BeFalse
+        Test-Path -LiteralPath $bak | Should -BeTrue -Because "it is left for support, never used"
+    }
+
+    It "leaves a present record alone and removes only Bastion's own leftover temporary files" {
+        '{"ScriptVersion":"16.0.2","keep":1}' | Out-File -LiteralPath $script:undoFile -Encoding utf8
+        $tmp = "{0}.saving-{1}.tmp" -f $script:undoFile, ([guid]::NewGuid().ToString("N"))
+        'partial' | Out-File -LiteralPath $tmp -Encoding utf8
+        $other = Join-Path (Split-Path -Parent $script:undoFile) "Bastion-LastApply.json.notes.tmp"
+        'x' | Out-File -LiteralPath $other -Encoding utf8
+        @(Restore-BastionInterruptedRecords).Count | Should -Be 0
+        (Get-Content -LiteralPath $script:undoFile -Raw) | Should -Match '"keep"'
+        Test-Path -LiteralPath $tmp | Should -BeFalse
+        Test-Path -LiteralPath $other | Should -BeTrue
     }
 }
 
@@ -283,7 +331,7 @@ Describe "A planted CVE undo record or config is never used" {
         $script:Sections["Firewall"] | Should -BeTrue
         Test-Path -LiteralPath $script:configFile | Should -BeFalse
         @(Get-TestSiblings "Bastion-Config.untrusted-*.json").Count | Should -Be 1
-        (Get-ShownText) | Should -Match "did not use its saved choices"
+        (Get-ShownText) | Should -Match "did not use your saved choices"
     }
 
     It "a follina backup .reg another account can change is never imported" {
@@ -292,7 +340,8 @@ Describe "A planted CVE undo record or config is never used" {
         Use-PlantedFacts -Like $bak
         $ok = Invoke-BastionCveRevertItem -Item ([PSCustomObject]@{ Id = "FOLLINA"; Kind = "RegExport"; Data = [PSCustomObject]@{ Backup = $bak; Key = "HKCR\ms-msdt" } })
         $ok | Should -BeFalse
-        (Get-ShownText) | Should -Match "not trusted"
+        (Get-ShownText) | Should -Match "was not used, because"
+        Should -Invoke Start-Process -Times 0 -Exactly
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
     }
 }

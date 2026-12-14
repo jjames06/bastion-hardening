@@ -643,8 +643,11 @@ function Invoke-BastionDnsSectionApply {
     }
 
     # Before anything changes (and before YES): Bastion must be able to record the old DNS.
-    $ready = Test-BastionApplyUndoReady
+    # An older record is set aside only after YES (16.0.2 review 3); cancel leaves it as it was.
+    Start-BastionOlderRecordSession
+    $ready = Test-BastionApplyUndoReady -Defer
     if (-not $ready.Ok) {
+        Stop-BastionOlderRecordSession
         Write-Host ("  {0}" -f ($ready.Message -replace '^Apply did not start\.', 'DNS Apply did not start.')) -ForegroundColor Red
         return $false
     }
@@ -652,14 +655,22 @@ function Invoke-BastionDnsSectionApply {
 
     if (-not $SkipRestorePrompt) {
         if (-not (Confirm-RestorePointBeforeApply -ActionLabel "DNS Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  DNS Apply cancelled." -ForegroundColor Yellow
             return $false
         }
         if (-not (Read-ConfirmYes -Prompt "  Type YES to set adapter DNS to the selected provider now")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Cancelled." -ForegroundColor Yellow
             return $false
         }
     }
+    $setAside = Complete-BastionOlderRecordSession
+    if (-not $setAside.Ok) {
+        Write-Host ("  DNS Apply did not start. {0}" -f $setAside.Message) -ForegroundColor Red
+        return $false
+    }
+    if ($setAside.Message) { Write-Status $setAside.Message "Info" }
 
     $undoTrack = @{
         Timestamp       = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -696,7 +707,11 @@ function Invoke-BastionDnsSectionApply {
         # Saved before any adapter changes (16.0.2 review 2, S5). Save-UndoData merges with the
         # record from an earlier Apply, so its other parts stay. A copy, because the save
         # encrypts and removes DnsSnapshot from the hashtable it gets.
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services @()
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services @())) {
+            # Fail closed (16.0.2 review 3): no adapter is changed when Undo could not put it back.
+            Write-BastionUndoSaveBlocked -Section "DNS"
+            return
+        }
     }
 
     $changed = 0

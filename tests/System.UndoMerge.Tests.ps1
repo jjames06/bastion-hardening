@@ -365,7 +365,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
-        It "S3: recorded rules Windows no longer has are listed and kept; a group that is gone is listed and kept" {
+        It "S3 (review 3): recorded rules Windows no longer has are listed once and cleared from the record, not 'could not restore' forever" {
             Invoke-ApplyHardening -SkipRestorePrompt
             # Since Apply: the Remote Desktop group is gone, and one Network Discovery rule was removed.
             [void]$script:FakeRules.Remove("Remote Desktop")
@@ -377,14 +377,47 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             }
             Invoke-UndoHardening
             $text = Get-ShownText
-            $text | Should -Match ([regex]::Escape("Firewall rule 'Remote Desktop - User Mode (TCP-In)' (Remote Desktop): Windows no longer has this rule"))
-            $text | Should -Match ([regex]::Escape("Firewall rule 'Network Discovery (NB-Name-In)' (Network Discovery): Windows no longer has this rule"))
-            $text | Should -Not -Match "could not restore 0"
+            $text | Should -Match ([regex]::Escape("Windows no longer has these firewall rules, so there was nothing to turn back on; Bastion took them out of its undo record:"))
+            $text | Should -Match ([regex]::Escape("'Remote Desktop - User Mode (TCP-In)' (Remote Desktop)"))
+            $text | Should -Match ([regex]::Escape("'Network Discovery (NB-Name-In)' (Network Discovery)"))
+            $text | Should -Not -Match "Windows no longer has this rule"
             $u = Read-BastionUndoData
-            @($u.FirewallGroups) | Should -Contain "Remote Desktop"
-            @($u.FirewallGroups) | Should -Contain "Network Discovery"
-            @(@($u.FirewallRulePriors | Where-Object { $_.Group -eq "Network Discovery" })[0].Rules.Name) | Should -Be @("NETDIS-NB_Name-In-UDP")
+            if ($u) {
+                @($u.FirewallGroups) | Should -Not -Contain "Remote Desktop"
+                @($u.FirewallGroups) | Should -Not -Contain "Network Discovery"
+            }
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic" -Because "the rest of Undo still ran"
+            # A second Undo has nothing left to say about those rules.
+            $script:Shown.Clear()
+            Invoke-UndoHardening
+            Get-ShownText | Should -Not -Match "NB-Name-In"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "review 3: Undo that would turn the firewall OFF asks first; Enter keeps it on, the rest of Undo still runs" {
+            $script:FakeProfiles.Public.Enabled = "False"
+            $script:FakeProfiles.Public.DefaultInboundAction = "Allow"
+            Invoke-ApplyHardening -SkipRestorePrompt
+            $script:FakeProfiles.Public.Enabled | Should -Be "True" -Because "Apply turns the firewall on"
+            Mock Read-Host { "" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
+            Invoke-UndoHardening
+            Should -Invoke Read-Host -ParameterFilter { [string]$Prompt -like "*Type OFF*" } -Times 1 -Exactly
+            $text = Get-ShownText
+            $text | Should -Match ([regex]::Escape("Public networks: the firewall was OFF and inbound connections were allowed by default"))
+            $text | Should -Match "Windows Firewall stays on with inbound blocked for those networks"
+            $script:FakeProfiles.Public.Enabled | Should -Be "True"
+            $script:FakeProfiles.Public.DefaultInboundAction | Should -Be "Block"
+            $script:FakeProfiles.Private.DefaultInboundAction | Should -Be "NotConfigured" -Because "the other profiles are restored as recorded"
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic" -Because "the rest of Undo still ran"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "review 3: typing OFF puts the firewall back exactly as recorded" {
+            $script:FakeProfiles.Public.Enabled = "False"
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Mock Read-Host { "OFF" } -ParameterFilter { [string]$Prompt -like "*Type OFF*" }
+            Invoke-UndoHardening
+            $script:FakeProfiles.Public.Enabled | Should -Be "False"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
 
@@ -520,6 +553,61 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
             $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
             (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+
+    Context "Review 3: fail closed when the undo record cannot be saved, and the older-record question" {
+        BeforeEach {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $f.FullName -Force }
+            $script:DnsProviderId = "Quad9"
+            $script:Shown.Clear()
+        }
+
+        It "a part whose undo record cannot be saved changes nothing, and the summary lists it" {
+            Mock Save-UndoData { $false }
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Should -Invoke Set-NetFirewallProfile -Times 0 -Exactly
+            Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            $script:FakeTs.fDenyTSConnections | Should -Be 0
+            $failures = @($script:ApplyFailures) -join "`n"
+            $failures | Should -Match "Windows Firewall: nothing was changed"
+            $failures | Should -Match "High-risk services: nothing was changed"
+            $failures | Should -Match "DNS: nothing was changed"
+            $failures | Should -Match "Remote Desktop lock: nothing was changed"
+            $failures | Should -Match "restart the PC"
+        }
+
+        It "Y to the older-record question, then cancel at YES: the record is left exactly as it was" {
+            $legacy = [ordered]@{ Timestamp = "2026-12-01 10:15"; ScriptVersion = "16.0.1"; SectionsRun = @("HighRiskServices")
+                DisabledServices = @([ordered]@{ Name = "Spooler"; Original = "Automatic" }); FirewallGroups = @(); ProgramsInstalledList = @() }
+            Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($legacy | ConvertTo-Json -Depth 6)
+            $before = [System.IO.File]::ReadAllText($script:undoFile)
+            Mock Read-Host { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
+            Mock Confirm-RestorePointBeforeApply { $true }
+            Mock Read-ConfirmYes { $false }
+            Invoke-ApplyHardening
+            [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File).Count | Should -Be 0
+            Should -Invoke Set-NetFirewallProfile -Times 0 -Exactly
+        }
+
+        It "Y, then YES: the record is set aside before anything changes" {
+            $legacy = [ordered]@{ Timestamp = "2026-12-01 10:15"; ScriptVersion = "16.0.1"; SectionsRun = @("HighRiskServices")
+                DisabledServices = @([ordered]@{ Name = "Spooler"; Original = "Automatic" }); FirewallGroups = @(); ProgramsInstalledList = @() }
+            Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($legacy | ConvertTo-Json -Depth 6)
+            Mock Read-Host { "Y" } -ParameterFilter { [string]$Prompt -like "*Type N or Y*" }
+            Mock Confirm-RestorePointBeforeApply { $true }
+            Mock Read-ConfirmYes { $true }
+            Invoke-ApplyHardening
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" -File).Count | Should -Be 1
+            $u = Read-BastionUndoData
+            [string]$u.ApplyAccount | Should -Not -BeNullOrEmpty -Because "the new record is a 16.0.2 record"
             Assert-BastionNoSystemChange -Except $script:Expected
         }
     }

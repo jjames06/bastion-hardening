@@ -261,7 +261,7 @@ If you use Code ZIP: extract, keep files together, launch `Bastion-Hardening.bat
 
 On the **first elevated launch**, Bastion automatically:
 
-- Creates a **writable data directory** (prefer `C:\Temp\Bastion`; reuses any existing Bastion state folder; falls back to `%ProgramData%\Bastion`, `%LOCALAPPDATA%\Bastion`, then wipeable `%TEMP%\Bastion` only if needed)
+- Creates its **data folder** `%ProgramData%\Bastion` (normally `C:\ProgramData\Bastion`) with SYSTEM and Administrators only, and checks it before each use. Records from older versions (`C:\Temp\Bastion` and similar) are copied in once, file by file, only when another account could not have changed them
 - Seeds **`Bastion-Config.json`** with safe defaults (menu choices only; Encrypted Client Hello (ECH) flags stay **off**)
 - Writes **`Bastion-Session.json`** from **live** detection (rewritten every launch)
 - Does **not** invent **`Bastion-LastApply.json`** until you actually Apply
@@ -294,14 +294,14 @@ After the elevated menu opens:
 | winget / Programs installs fail | Install **App Installer** from the Microsoft Store, open a new elevated window, retry |
 | Files "not found" after extract | Keep `.bat`, helpers, and `.ps1` in the **same** directory; keep `src\` next to them |
 | Controlled Folder Access / AV blocks | Allow the script path temporarily, or run Dry Run first and apply in smaller steps |
-| Lost menu prefs after cleanup | Prefer the durable data dir (`C:\Temp\Bastion` / ProgramData / LocalAppData). `%TEMP%\Bastion` can be wiped by Disk Cleanup |
+| Lost menu prefs after cleanup | 16.0.2 keeps them in `%ProgramData%\Bastion`, which Disk Cleanup does not empty |
 
 ### What Bastion does **not** install for you
 
 - It does **not** add itself to Programs and Features as a permanent product installer  
 - It does **not** flash BIOS or auto-install GPU drivers  
 - Optional apps install **only** if you select them under Programs and run Apply  
-- Logs/config live under a **data directory** shown on the main menu (prefer `C:\Temp\Bastion`; durable fallbacks before wipeable temp)
+- Logs/config live in `%ProgramData%\Bastion`, shown on the main menu (only SYSTEM and Administrators can open it)
 
 ---
 
@@ -385,12 +385,10 @@ Bastion is transparent about runtime artifacts. The **data directory path is sho
 
 ### Location (resolved automatically)
 
-| Priority | Path | Role |
-|----------|------|------|
-| Prefer existing state | `C:\Temp\Bastion`, legacy `C:\Temp`, `%ProgramData%\Bastion`, `%LOCALAPPDATA%\Bastion`, then `%TEMP%\Bastion` | Reuse newest Bastion store if present and writable |
-| New install | `C:\Temp\Bastion` -> ProgramData -> LocalAppData -> flat `C:\Temp` -> `%TEMP%\Bastion` last | Durable first; wipeable temp only if necessary |
-
-Each candidate is **write-probed**. `%TEMP%\Bastion` can be removed by Disk Cleanup - prefer the durable paths.
+| Version | Path | Role |
+|---------|------|------|
+| 16.0.2 and later | `%ProgramData%\Bastion` only | Created with SYSTEM and Administrators only (given at creation), and checked with every folder above it before each use. An unsafe existing folder is renamed `Bastion.untrusted-<date>` and never used |
+| Older versions | `C:\Temp\Bastion`, flat `C:\Temp`, `%LOCALAPPDATA%\Bastion`, `%TEMP%\Bastion` | Read once: Bastion's own files are copied in one by one after a trust check; the originals are left where they are |
 
 ### Contents of the data directory
 
@@ -440,7 +438,7 @@ Public resolvers above are DoH-capable. On Apply (v15.8.4+ / 15.9.0), Bastion se
 - **DNS** - Optional. Choose a provider or leave DNS unchanged. Before Bastion changes adapter DNS, it snapshots prior IPv4 servers and stores them **DPAPI-encrypted** for Undo / Network recovery option **4**. Known public resolvers also get Windows DNS-over-HTTPS (same Edit DNS path: template + Encrypted badge). VPN software may still override while connected.
 - **RDP triad / RdpHostLock** - Dry Run and Security Audit report firewall Remote Desktop group + system `fDenyTSConnections` + TermService. Optional section **RdpHostLock** (off by default) denies the OS host switch on Apply; prior state is encrypted for Undo.
 - **Custom install paths** - Only allowed on fixed local volumes outside system directories.
-- **Logs and config** - Live under the **data directory** shown on the main menu (prefer `C:\Temp\Bastion`; durable fallbacks; `%TEMP%\Bastion` last). Full file list: [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md).
+- **Logs and config** - Live in `%ProgramData%\Bastion`, shown on the main menu. Full file list: [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md).
 
 ---
 

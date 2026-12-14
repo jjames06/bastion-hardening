@@ -159,7 +159,7 @@ function Restore-BastionRegDword {
 function Get-BastionCveUndoPath {
     if ($script:cveUndoFile) { return $script:cveUndoFile }
     $dir = $script:Config.LogDirectory
-    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "C:\Temp\Bastion" }
+    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = Get-BastionDataRoot }
     return (Join-Path $dir "Bastion-CveUndo.json")
 }
 
@@ -184,8 +184,10 @@ function Save-BastionCveUndo {
     #>
     param($Batch)
     $path = Get-BastionCveUndoPath
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (-not (Ensure-BastionPaths)) {
+        Write-Status "Bastion's data folder is not ready, so CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." "Warn"
+        return $false
+    }
     $items = @()
     if ($Batch) {
         if ($Batch -is [System.Array]) {
@@ -281,9 +283,11 @@ function Test-BastionCveUndoReady {
         Missing or readable by this account -> Ok. Unreadable -> moved aside (kept for
         support) -> Ok with a message; not movable -> not Ok. Readable only by another
         account (or damaged) -> not Ok. Not Ok means: change nothing.
+        -Defer: a "set aside" of an older record waits for YES (16.0.2 review 3).
       Return:
         @{ Ok = [bool]; Message = [string] or $null }.
     #>
+    param([switch]$Defer)
     $path = Get-BastionCveUndoPath
     $st = Get-BastionJsonFileState -Path $path
     if ($st.State -eq "Missing") { return @{ Ok = $true; Message = $null } }
@@ -304,7 +308,7 @@ function Test-BastionCveUndoReady {
     }
     if ($u -and @(@($u.Items) | Where-Object { $_ }).Count -gt 0) {
         # 16.0 and 16.0.1 kept the CVE record after a revert: ask whether it was already used.
-        $q = Resolve-BastionOlderVersionRecord -Kind Cve -Path $path -Data $u
+        $q = Resolve-BastionOlderVersionRecord -Kind Cve -Path $path -Data $u -Defer:$Defer
         if (-not $q.Ok) { return @{ Ok = $false; Message = ("The CVE fixes did not start. " + $q.Message) } }
         return @{ Ok = $true; Message = $q.Message }
     }
@@ -1209,9 +1213,18 @@ function Invoke-BastionCveRemediate {
                 Write-Status "ms-msdt protocol already absent." "Already"
                 return
             }
+            # The backup is imported again as administrator, so it is only ever written into the
+            # checked data folder (16.0.2 review 3).
+            if (-not (Ensure-BastionPaths)) {
+                Write-Status "Follina workaround not applied: Bastion's data folder is not ready, so it could not keep a backup. Nothing was changed." "Failed"
+                return
+            }
             $dir = $script:Config.LogDirectory
-            if (-not $dir) { $dir = "C:\Temp\Bastion" }
-            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            $folderCheck = Test-BastionDataFolderTrusted -Path $dir
+            if (-not $folderCheck.Ok) {
+                Write-Status ("Follina workaround not applied: Bastion's data folder is not safe ({0}). Nothing was changed." -f $folderCheck.Reason) "Failed"
+                return
+            }
             $bak = Join-Path $dir "ms-msdt-follina-backup.reg"
             try {
                 & reg.exe export "HKCR\ms-msdt" $bak /y 2>$null | Out-Null
@@ -1328,20 +1341,35 @@ function Invoke-BastionCveRevertItem {
         return $true
     }
     if ($kind -eq "RegExport") {
-        $bak = [string]$data.Backup
-        if ($bak -and (Test-Path -LiteralPath $bak)) {
-            # reg import runs as administrator: a .reg file another account could change is never imported.
-            $trust = Test-BastionRecordFileTrusted -Path $bak
-            if (-not $trust.Ok) {
-                Write-Status ("ms-msdt was not restored: its backup file {0} is not trusted, because {1}. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak, $trust.Reason) "Failed"
-                return $false
-            }
-            $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $bak) -Wait -PassThru -WindowStyle Hidden
+        # reg import runs as administrator, so (16.0.2 review 3) it only ever imports a file that
+        # Bastion itself wrote in this session into the checked data folder: the backup is read
+        # once through a checked handle (Read-BastionTrustedRecordText: data folder safe, not a
+        # link, owned by Administrators, nobody else can change it), its bytes are written to a
+        # NEW locked file, and that copy is imported and removed. The path stored in the record
+        # is not used: the backup always has its fixed name in the data folder.
+        $bak = Join-Path ([string]$script:Config.LogDirectory) "ms-msdt-follina-backup.reg"
+        $read = Read-BastionTrustedRecordText -Path $bak
+        if ($read.State -eq "Missing") {
+            Write-Status ("ms-msdt was not restored: its backup file {0} is missing. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak) "Failed"
+            return $false
+        }
+        if ($read.State -ne "Ok") {
+            Write-Status ("ms-msdt was not restored: its backup file {0} was not used, because {1}. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak, $read.Detail) "Failed"
+            return $false
+        }
+        $copy = Join-Path ([string]$script:Config.LogDirectory) ("ms-msdt-restore-{0}.reg" -f [guid]::NewGuid().ToString("N"))
+        try {
+            $fs = New-BastionProtectedFileStream -Path $copy
+            try { $fs.Write($read.Bytes, 0, $read.Bytes.Length); $fs.Flush($true) } finally { $fs.Dispose() }
+            $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $copy) -Wait -PassThru -WindowStyle Hidden
             Write-Status ("reg import {0} exit {1}" -f $bak, $p.ExitCode) $(if ($p.ExitCode -eq 0) { "Applied" } else { "Failed" })
             return ($p.ExitCode -eq 0)
+        } catch {
+            Write-Status ("ms-msdt was not restored ({0}). Use System Restore if you need ms-msdt back." -f $_.Exception.Message) "Failed"
+            return $false
+        } finally {
+            if (Test-Path -LiteralPath $copy) { try { Remove-Item -LiteralPath $copy -Force -ErrorAction Stop } catch {} }
         }
-        Write-Status "Follina backup .reg is missing; cannot restore ms-msdt." "Failed"
-        return $false
     }
     Write-Status ("Unknown undo kind {0}" -f $kind) "Warn"
     return $false
@@ -1503,14 +1531,19 @@ function Show-CveChecksMenu {
                 }
                 Write-Host "  Create a System Restore Point (main menu 13 / R) before a batch when you can." -ForegroundColor Yellow
                 Write-Host ("  About to remediate {0} Exposed item(s)." -f $need.Count) -ForegroundColor Yellow
-                $ready = Test-BastionCveUndoReady
+                Start-BastionOlderRecordSession
+                $ready = Test-BastionCveUndoReady -Defer
                 if (-not $ready.Ok) {
+                    Stop-BastionOlderRecordSession
                     Write-Status $ready.Message "Failed"
                     Wait-ForKey "Press any key..."
                     continue
                 }
                 if ($ready.Message) { Write-Status $ready.Message "Warn" }
-                if ((Read-YesNo -Prompt "  Continue with remediations (Y/N)?") -ne "Y") { continue }
+                if ((Read-YesNo -Prompt "  Continue with remediations (Y/N)?") -ne "Y") { Stop-BastionOlderRecordSession; continue }
+                $setAside = Complete-BastionOlderRecordSession
+                if (-not $setAside.Ok) { Write-Status $setAside.Message "Failed"; Wait-ForKey "Press any key..."; continue }
+                if ($setAside.Message) { Write-Status $setAside.Message "Info" }
                 $cat = Get-BastionCveCatalog
                 $entries = @($need | ForEach-Object { $id = $_.Id; $cat | Where-Object { $_.Id -eq $id } | Select-Object -First 1 })
                 Invoke-BastionCveRemediateBatch -Entries $entries -NoConfirm
@@ -1530,14 +1563,19 @@ function Show-CveChecksMenu {
                 $pick = Read-MenuChoice -Prompt "  Item (0 cancel)" -Valid $valid
                 if ($pick -eq "0") { continue }
                 $row = $last[[int]$pick - 1]
-                $ready = Test-BastionCveUndoReady
+                Start-BastionOlderRecordSession
+                $ready = Test-BastionCveUndoReady -Defer
                 if (-not $ready.Ok) {
+                    Stop-BastionOlderRecordSession
                     Write-Status $ready.Message "Failed"
                     Wait-ForKey "Press any key..."
                     continue
                 }
                 if ($ready.Message) { Write-Status $ready.Message "Warn" }
-                if ((Read-YesNo -Prompt ("  Remediate {0} (Y/N)?" -f $row.Title)) -ne "Y") { continue }
+                if ((Read-YesNo -Prompt ("  Remediate {0} (Y/N)?" -f $row.Title)) -ne "Y") { Stop-BastionOlderRecordSession; continue }
+                $setAside = Complete-BastionOlderRecordSession
+                if (-not $setAside.Ok) { Write-Status $setAside.Message "Failed"; Wait-ForKey "Press any key..."; continue }
+                if ($setAside.Message) { Write-Status $setAside.Message "Info" }
                 $entry = Get-BastionCveCatalog | Where-Object { $_.Id -eq $row.Id } | Select-Object -First 1
                 Invoke-BastionCveRemediateBatch -Entries @($entry) -NoConfirm
                 Wait-ForKey "Press any key..."

@@ -111,7 +111,10 @@ $script:BastionReviewedStaticCalls = @{
     "[System.Diagnostics.Process]::Start"                     = "winget source list (read-only listing) in Test-WingetSecurityPreflight; not called by tests"
     "[System.Exception]::new"                                 = "pure"
     "[System.IO.File]::ReadAllBytes"                          = "read"
-    "[System.IO.File]::WriteAllText"                          = "Firefox policies.json (Set-FirefoxPolicyMode) and Defender health task script (Install-BastionDefenderHealthTask); not called by tests"
+    "[System.IO.File]::WriteAllText"                          = "Firefox policies.json (Set-FirefoxPolicyMode); not called by tests"
+    "[Environment]::GetFolderPath"                            = "read: the ProgramData known folder (Get-BastionDataRoot)"
+    "[System.Threading.MutexAcl]::Create"                     = "Enter-BastionSingleInstance only (PowerShell 7): the named single-instance lock, released when the process ends"
+    "[System.Threading.ThreadingAclExtensions]::GetAccessControl" = "read: owner of the single-instance lock (PowerShell 7)"
     "[System.IO.Path]::GetExtension"                          = "pure"
     "[System.IO.Path]::GetFileNameWithoutExtension"           = "pure"
     "[System.IO.Path]::GetFullPath"                           = "pure"
@@ -481,7 +484,7 @@ function Set-BastionTestDataDirectory {
       Bind every Bastion data path (log, config, undo, CVE undo, session) under the sandbox.
     .DESCRIPTION
       Uses the real Bind-BastionDataPaths. Never calls Resolve-BastionLogDirectory, which would
-      probe C:\Temp\Bastion, ProgramData and LOCALAPPDATA on the real machine.
+      set up the real %ProgramData%\Bastion.
       The leaf must be "Bastion" (like the real store). Up to 16.0.1 any other leaf made the
       product recurse: Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl (skip
       branch) -> Write-Log ... (fixed in 16.0.2, covered by tests/Core.Tests.ps1). The rule stays
@@ -503,8 +506,27 @@ function Set-BastionTestDataDirectory {
     # -RealAclReader (tests/RealAcl.Tests.ps1): keep the real reader, never mock it.
     if (-not $RealAclReader) {
         Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+        # Review 3: the data folder (TestDrive here) is owned by the test account and inherits
+        # its permissions, so the real folder check would refuse it. RealAcl.Tests runs it for real.
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $true; Reason = $null } }
+    }
+    # Creating with permissions needs an administrator (owner Administrators). Not elevated: plain
+    # TestDrive folders and files instead (RealAcl.Tests covers the real ones, elevated only).
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $isAdmin = (New-Object System.Security.Principal.WindowsPrincipal($id)).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        Mock New-BastionProtectedDirectory {
+            if (Test-Path -LiteralPath $Path) { return $false }
+            & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $Path | Out-Null
+            return $true
+        }
+        Mock New-BastionProtectedFileStream {
+            return (New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None))
+        }
     }
     $script:BastionLegacyFlatTempDir = Join-Path (Split-Path -Parent $Path) "LegacyFlatTemp"
+    # The older Bastion folders (C:\Temp\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion) too.
+    $script:BastionLegacyDataDirs = @((Join-Path (Split-Path -Parent $Path) "LegacyTemp\Bastion"))
     Bind-BastionDataPaths -LogDirectory $Path
     foreach ($p in @($script:logFile, $script:undoFile, $script:cveUndoFile, $script:configFile, $script:sessionFile, $script:tempDir)) {
         if (-not (Test-BastionPathInSandbox -Path $p)) { throw "Bastion data path escaped TestDrive: $p" }

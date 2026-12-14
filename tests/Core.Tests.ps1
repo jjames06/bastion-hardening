@@ -118,85 +118,53 @@ Describe "ConvertTo-BastionSafeHttpsUri" {
     }
 }
 
-Describe "Write-Log with a data folder whose name is not Bastion (legacy flat C:\Temp store)" {
-    # 16.0.1 and earlier: Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl (skip
-    # branch, leaf is not "Bastion") -> Write-Log -> Ensure-BastionPaths ... until PowerShell's call
-    # depth limit throws (caught inside Ensure-BastionPaths). Each log line then cost hundreds of
-    # nested calls and log lines. Ensure-BastionPaths calls Test-BastionDirWritable once per level,
-    # so the mock below counts levels and fails the 6th one: a regression ends after 5 levels
-    # (and fails these tests) instead of running to the call depth limit.
+Describe "Write-Log and the data folder check (review 3)" {
+    # Write-Log calls Ensure-BastionPaths on every line. The full folder check (every parent,
+    # permissions, links) must run once per session, not on every line, and a log line must
+    # never be written into a folder that was not checked. 16.0.1 also recursed here until
+    # PowerShell's call depth limit; the counter below fails a regression after a few levels.
     BeforeAll {
-        $script:FlatDir = Join-Path $TestDrive "LegacyFlat"
-        New-Item -ItemType Directory -Path $script:FlatDir -Force | Out-Null
-        Bind-BastionDataPaths -LogDirectory $script:FlatDir
-        $script:WritableCalls = 0
-        Mock Test-BastionDirWritable {
-            $script:WritableCalls++
-            if ($script:WritableCalls -gt 5) { throw "recursion guard (test)" }
-            $true
+        $script:CheckDir = Join-Path $TestDrive "CheckOnce\Bastion"
+        & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $script:CheckDir -Force | Out-Null
+        Mock Initialize-BastionDataFolder {
+            $script:InitCalls++
+            if ($script:InitCalls -gt 5) { throw "recursion guard (test)" }
+            $script:BastionDataFolderVerified = $Path.TrimEnd('\').ToLowerInvariant()
+            @{ Ok = $true; Path = $Path; Message = $null }
         }
-        function Get-SkipLineCount {
-            @(Select-String -LiteralPath $script:logFile -Pattern "Skipping directory ACL").Count
-        }
-    }
-
-    BeforeEach { $script:WritableCalls = 0 }
-
-    AfterAll {
-        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
-    }
-
-    It "logs one line without recursing, and the line reaches the log file" {
-        Write-Log "legacy-store-probe" -NoConsole
-        $script:WritableCalls | Should -Be 1 -Because "Ensure-BastionPaths runs once per log line, not once per level of recursion"
-        Get-SkipLineCount | Should -Be 1 -Because "one nested note at most, not one per level of recursion"
-        @(Select-String -LiteralPath $script:logFile -Pattern "legacy-store-probe").Count | Should -Be 1
-    }
-
-    It "never asks for a directory ACL on a folder that is not Bastion-owned" {
-        Should -Invoke Set-Acl -Times 0 -Exactly -Scope Describe -ParameterFilter { $LiteralPath -eq $script:FlatDir }
-    }
-
-    It "notes the skipped directory ACL once per session, not on every log line" {
-        Write-Log "second line" -NoConsole
-        Write-Log "third line" -NoConsole
-        $script:WritableCalls | Should -Be 0 -Because "the data folder's write probe runs once per session, not on every log line (review 2 nit)"
-        Get-SkipLineCount | Should -Be 1
-        @(Select-String -LiteralPath $script:logFile -Pattern "second line|third line").Count | Should -Be 2
-    }
-}
-
-Describe "The data folder write probe runs once per session (review 2 nit)" {
-    BeforeAll {
-        $script:ProbeDir = Join-Path $TestDrive "ProbeOnce\Bastion"
-        New-Item -ItemType Directory -Path $script:ProbeDir -Force | Out-Null
-        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
-        $script:ProbeCalls = 0
-        Mock Test-BastionDirWritable { $script:ProbeCalls++; $true }
     }
     AfterAll { Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion") }
 
-    It "probes the first time and not again for later log lines" {
+    It "checks the folder the first time and not again for later log lines" {
+        Bind-BastionDataPaths -LogDirectory $script:CheckDir
+        $script:InitCalls = 0
         Write-Log "one" -NoConsole
         Write-Log "two" -NoConsole
         Write-Log "three" -NoConsole
-        $script:ProbeCalls | Should -Be 1
+        $script:InitCalls | Should -Be 1
+        @(Select-String -LiteralPath $script:logFile -Pattern "^.*(one|two|three)$").Count | Should -Be 3
     }
 
-    It "probes again after the folder is bound again" {
-        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
+    It "checks again after the folder is bound again" {
+        Bind-BastionDataPaths -LogDirectory $script:CheckDir
+        $script:InitCalls = 0
         Write-Log "four" -NoConsole
-        $script:ProbeCalls | Should -Be 2
+        $script:InitCalls | Should -Be 1
     }
 
-    It "a probe that fails is tried again next time (it is not remembered)" {
-        Bind-BastionDataPaths -LogDirectory $script:ProbeDir
-        Mock Test-BastionDirWritable { $script:ProbeCalls++; $false }
-        Mock Resolve-BastionLogDirectory { $null }
-        $script:ProbeCalls = 0
-        [void](Ensure-BastionPaths)
-        [void](Ensure-BastionPaths)
-        $script:ProbeCalls | Should -Be 2
+    It "never writes a log line into a folder that failed the check, and does not recurse" {
+        Bind-BastionDataPaths -LogDirectory $script:CheckDir
+        if (Test-Path -LiteralPath $script:logFile) { Remove-Item -LiteralPath $script:logFile -Force }
+        $script:InitCalls = 0
+        Mock Initialize-BastionDataFolder {
+            $script:InitCalls++
+            if ($script:InitCalls -gt 5) { throw "recursion guard (test)" }
+            @{ Ok = $false; Path = $Path; Message = "not safe (test)" }
+        }
+        Mock Write-Host { }
+        Write-Log "unchecked-line" -NoConsole
+        Test-Path -LiteralPath $script:logFile | Should -BeFalse
+        $script:InitCalls | Should -BeLessOrEqual 2
     }
 }
 
