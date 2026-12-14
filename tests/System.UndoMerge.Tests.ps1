@@ -324,6 +324,103 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         }
     }
 
+    Context "Each part is recorded before Apply changes it (review 2, S5)" {
+        # At the moment of every change, the undo record on disk must already hold the value from
+        # before it. That is what a stop (Ctrl+C, crash, power cut) at that moment leaves behind.
+        BeforeAll {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:DnsProviderId = "Quad9"
+            $script:AtChange = [ordered]@{}
+            function Get-RecordNow { if (Test-Path -LiteralPath $script:undoFile) { return (Read-BastionUndoData) } return $null }
+        }
+
+        It "the record holds each prior before the firewall, services, DNS and Remote Desktop change" {
+            Mock Set-NetFirewallProfile {
+                $u = Get-RecordNow
+                $script:AtChange["profiles"] = (@($u.FirewallProfilePriors | Where-Object { $_.DefaultInboundAction -eq "NotConfigured" }).Count -eq 3)
+                foreach ($n in @(@($Profile) + @($Name) | Where-Object { $_ })) {
+                    $p = $script:FakeProfiles[[string]$n]
+                    if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
+                    if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
+                    if ($PSBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
+                }
+            }
+            Mock Set-NetFirewallRule {
+                $u = Get-RecordNow
+                $names = @($u.FirewallRulePriors | ForEach-Object { @($_.Rules) } | ForEach-Object { [string]$_.Name })
+                foreach ($r in @($InputObject)) {
+                    if (-not $r) { continue }
+                    $script:AtChange["rule:" + $r.Name] = ($names -contains [string]$r.Name)
+                    $r.Enabled = [string]$Enabled
+                }
+            }
+            Mock Stop-Service {
+                $n = [string]@($Name)[0]
+                $u = Get-RecordNow
+                if ($n -eq "TermService") { $script:AtChange["stop:TermService"] = ($null -ne (Get-BastionRdpHostPriorFromUndo -UndoData $u)) }
+                else { $script:AtChange["stop:" + $n] = (@($u.DisabledServices | ForEach-Object { [string]$_.Name }) -contains $n) }
+                if ($script:FakeServices.ContainsKey($n)) { $script:FakeServices[$n].Status = "Stopped" }
+            }
+            Mock Set-Service {
+                $n = [string]@($Name)[0]
+                $u = Get-RecordNow
+                if ($n -eq "TermService") { $script:AtChange["svc:TermService"] = ($null -ne (Get-BastionRdpHostPriorFromUndo -UndoData $u)) }
+                else { $script:AtChange["svc:" + $n] = (@($u.DisabledServices | Where-Object { [string]$_.Name -eq $n -and $_.Original }).Count -eq 1) }
+                if ($script:FakeServices.ContainsKey($n) -and $StartupType) { $script:FakeServices[$n].StartType = [string]$StartupType }
+            }
+            Mock Set-DnsClientServerAddress {
+                $i = [int](@($InterfaceIndex)[0])
+                $snap = Get-BastionDnsSnapshotFromUndo -UndoData (Get-RecordNow)
+                $script:AtChange["dns:$i"] = (@($snap.Adapters | Where-Object { [int]$_.InterfaceIndex -eq $i }).Count -eq 1)
+                if ($ResetServerAddresses) { $script:FakeDns[$i] = @() } else { $script:FakeDns[$i] = @($ServerAddresses) }
+            }
+            Mock Set-ItemProperty {
+                $script:AtChange["rdp"] = ($null -ne (Get-BastionRdpHostPriorFromUndo -UndoData (Get-RecordNow)))
+                $script:FakeTs.fDenyTSConnections = [int]$Value
+            } -ParameterFilter { $Path -eq $script:TsKey -and $Name -eq "fDenyTSConnections" }
+
+            Invoke-ApplyHardening -SkipRestorePrompt
+
+            foreach ($k in @("profiles", "rule:RemoteDesktop-UserMode-In-TCP", "rule:NETDIS-NB_Name-In-UDP",
+                    "stop:LanmanServer", "svc:LanmanServer", "stop:Spooler", "svc:Spooler", "svc:RemoteRegistry",
+                    "dns:7", "dns:9", "rdp", "stop:TermService", "svc:TermService")) {
+                $script:AtChange.Contains($k) | Should -BeTrue -Because "Apply changes $k on this fake PC"
+                $script:AtChange[$k] | Should -BeTrue -Because "the undo record must hold the value from before $k changed"
+            }
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "a stop in the middle of the services leaves a record that undoes what was already changed" {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            # Firewall done, one service turned off, then Apply stops (uncaught, like Ctrl+C or a
+            # crash) on the next service it would change.
+            $script:Changes = 0
+            Mock Disable-BastionService {
+                $n = [string]$Name
+                if (-not $script:FakeServices.ContainsKey($n) -or $script:FakeServices[$n].StartType -eq "Disabled") { return $null }
+                $script:Changes++
+                if ($script:Changes -eq 2) { throw "stopped part way (test)" }
+                $script:FakeServices[$n].Status = "Stopped"
+                $script:FakeServices[$n].StartType = "Disabled"
+            }
+            { Invoke-ApplyHardening -SkipRestorePrompt } | Should -Throw "*stopped part way (test)*"
+            $changed = @($script:FakeServices.Keys | Where-Object { $_ -ne "Fax" -and $script:FakeServices[$_].StartType -eq "Disabled" })
+            $changed.Count | Should -Be 1
+            $u = Read-BastionUndoData
+            $recorded = @($u.DisabledServices | ForEach-Object { [string]$_.Name })
+            foreach ($n in $changed) { $recorded | Should -Contain $n -Because "$n was turned off before the stop" }
+            @($u.FirewallGroups) | Should -Contain "Remote Desktop"
+            Invoke-UndoHardening
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+
     Context "Undo from a Bastion-LastApply.json written by 16.0.1" {
         BeforeAll {
             Reset-FakeWindows

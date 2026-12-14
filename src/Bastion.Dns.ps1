@@ -693,6 +693,10 @@ function Invoke-BastionDnsSectionApply {
     if ($needSnap) {
         $undoTrack.DnsSnapshot = Get-BastionDnsSnapshot
         Write-Status ("Captured DNS snapshot for {0} eligible adapter(s) (stored DPAPI-encrypted on save)" -f @($undoTrack.DnsSnapshot.Adapters).Count) "Applied"
+        # Saved before any adapter changes (16.0.2 review 2, S5). Save-UndoData merges with the
+        # record from an earlier Apply, so its other parts stay. A copy, because the save
+        # encrypts and removes DnsSnapshot from the hashtable it gets.
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services @()
     }
 
     $changed = 0

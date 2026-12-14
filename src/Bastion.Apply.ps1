@@ -1185,8 +1185,9 @@ function Save-BastionApplyUndoProgress {
     .SYNOPSIS
       Save the undo record so far, part way through Apply.
     .DESCRIPTION
-      WHY: If Apply stops part way (crash, power, closed window), Undo still knows what the
-            finished sections changed. Save-UndoData merges (earlier priors win), so saving
+      WHY: Called with the before-values of a part BEFORE Apply changes it, so if Apply stops
+            part way (crash, power, closed window, Ctrl+C) Undo still knows what was changed.
+            Save-UndoData merges (earlier priors win), so saving
             the same Apply again only adds. It changes the hashtable it gets (it encrypts and
             removes DnsSnapshot and RdpHostPrior), so it gets a copy.
     #>
@@ -1219,8 +1220,10 @@ function Invoke-ApplyHardening {
       Undo implications:
         Save-UndoData records DisabledServices, FirewallGroups and rules, FirewallProfilePriors,
         DnsSnapshot (DPAPI), RdpHostPrior, ProgramsInstalledList, browser modes, sections run.
-        The record is checked before YES (Test-BastionApplyUndoReady) and saved after each
-        section that records something, so a crash part way keeps what was already done.
+        The record is checked before YES (Test-BastionApplyUndoReady). Firewall profiles and
+        rules, services, DNS and Remote Desktop are saved to it BEFORE each of those parts is
+        changed (16.0.2 review 2, S5), so a stop part way (Ctrl+C, crash, power cut) leaves a
+        record that can undo what was already changed.
         Recovery hubs reverse many items; BloatApps/OneDrive/LSA are harder or reboot-bound.
         System Restore point (if created) is the broadest OS rollback.
 
@@ -1328,13 +1331,12 @@ function Invoke-ApplyHardening {
         } catch {
             Write-Status ("Could not read the firewall profile settings ({0}); Undo will not be able to put them back. Windows Security > Firewall can change them later." -f $_.Exception.Message) "Warn"
         }
-        try {
-            Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
-                -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
-            Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
-        } catch {
-            Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
-        }
+        # Find every enabled inbound rule Bastion will turn off, and record them all, before any
+        # firewall change (16.0.2 review 2, S5): a stop part way leaves a record Undo can use.
+        # Undo restores exactly these rules (each was enabled before), so a rule in the group
+        # that was already off stays off after Undo. One whose change then fails is still
+        # recorded; Undo turns on a rule that is already on, which changes nothing.
+        $plan = [System.Collections.Generic.List[object]]::new()
         foreach ($g in $script:FirewallGroups) {
             try {
                 $rules = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
@@ -1345,40 +1347,46 @@ function Invoke-ApplyHardening {
                     })
                 if ($rules.Count -eq 0) {
                     Write-Status ("Already off / no enabled inbound rules: {0}" -f $g) "Already"
-                } else {
-                    # Undo restores exactly these rules (each was enabled before), so a rule in
-                    # the group that was already off stays off after Undo.
-                    $turnedOff = [System.Collections.Generic.List[object]]::new()
-                    foreach ($rule in $rules) {
-                        try {
-                            Set-NetFirewallRule -InputObject $rule -Enabled False -Confirm:$false -ErrorAction Stop
-                            [void]$turnedOff.Add([PSCustomObject]@{
-                                    Name        = [string]$rule.Name
-                                    DisplayName = [string]$rule.DisplayName
-                                    Enabled     = "True"
-                                })
-                        } catch {
-                            Write-Status ("Rule fail in {0} : {1}" -f $g, $rule.DisplayName) "Warn"
-                        }
-                    }
-                    Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $turnedOff.Count, $g) "Applied"
-                    $undoTrack.FirewallGroups += $g
-                    $undoTrack.FirewallRulePriors += [PSCustomObject]@{ Group = $g; Rules = @($turnedOff) }
+                    continue
                 }
+                [void]$plan.Add(@{ Group = $g; Rules = $rules })
+                $undoTrack.FirewallGroups += $g
+                $undoTrack.FirewallRulePriors += [PSCustomObject]@{ Group = $g; Rules = @($rules | ForEach-Object {
+                            [PSCustomObject]@{ Name = [string]$_.Name; DisplayName = [string]$_.DisplayName; Enabled = "True" }
+                        }) }
             } catch {
                 Write-Status ("Firewall group '{0}' error: {1}" -f $g, $_.Exception.Message) "Warn"
             }
         }
         Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        try {
+            Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
+                -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
+            Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
+        } catch {
+            Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
+        }
+        foreach ($p in $plan) {
+            $off = 0
+            foreach ($rule in $p.Rules) {
+                try {
+                    Set-NetFirewallRule -InputObject $rule -Enabled False -Confirm:$false -ErrorAction Stop
+                    $off++
+                } catch {
+                    Write-Status ("Rule fail in {0} : {1}" -f $p.Group, $rule.DisplayName) "Warn"
+                }
+            }
+            Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $off, $p.Group) "Applied"
+        }
     }
 
     if ($script:Sections["HighRiskServices"]) {
         Write-Host "  [HighRiskServices]" -ForegroundColor Cyan
-        foreach ($s in (Get-HighRiskServicesForApply)) {
-            $entry = Disable-BastionService -Name $s
-            if ($entry) { [void]$disabledServices.Add($entry) }
-        }
+        $names = @(Get-HighRiskServicesForApply)
+        # Record the start types first, then change (review 2, S5).
+        foreach ($e in @(Get-BastionServiceUndoEntries -Names $names)) { [void]$disabledServices.Add($e) }
         Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        foreach ($s in $names) { [void](Disable-BastionService -Name $s) }
     }
 
     if ($script:Sections["SMBv1"]) {
@@ -1403,11 +1411,10 @@ function Invoke-ApplyHardening {
 
     if ($script:Sections["XboxGaming"]) {
         Write-Host "  [XboxGaming]" -ForegroundColor Cyan
-        foreach ($s in $script:XboxServiceList) {
-            $entry = Disable-BastionService -Name $s
-            if ($entry) { [void]$disabledServices.Add($entry) }
-        }
+        # Record the start types first, then change (review 2, S5).
+        foreach ($e in @(Get-BastionServiceUndoEntries -Names @($script:XboxServiceList))) { [void]$disabledServices.Add($e) }
         Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        foreach ($s in $script:XboxServiceList) { [void](Disable-BastionService -Name $s) }
         # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
         [void](Disable-BastionGameDvrOverlay)
     }
@@ -1490,6 +1497,8 @@ function Invoke-ApplyHardening {
                 if ($needSnap -and -not $undoTrack.DnsSnapshot) {
                     $undoTrack.DnsSnapshot = Get-BastionDnsSnapshot
                     Write-Status ("Captured DNS snapshot for {0} eligible adapter(s) (stored encrypted)" -f @($undoTrack.DnsSnapshot.Adapters).Count) "Applied"
+                    # Saved before any adapter changes (review 2, S5).
+                    Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
                 }
             }
             foreach ($a in $adapters) {
@@ -1532,6 +1541,10 @@ function Invoke-ApplyHardening {
                 ServiceStartType   = $prior.ServiceStartType
                 ServiceStatus      = $prior.ServiceStatus
             }
+            # Saved before Remote Desktop changes (review 2, S5). If the change then fails, Undo
+            # puts back these same values, which changes nothing.
+            $undoTrack.RdpHostLocked = $true
+            Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
             if ($prior.SystemLabel -eq "DENIED" -and $prior.ServiceStartType -ne "Automatic") {
                 Write-Status "System RDP already denied / TermService not Automatic" "Already"
                 $undoTrack.RdpHostLocked = $true
