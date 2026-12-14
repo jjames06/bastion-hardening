@@ -133,7 +133,7 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
     It "Undo restores the prior service start types, firewall groups, DNS servers and RDP host" {
         Invoke-UndoHardening
 
-        # Services: recorded originals (Spooler is forced back to Automatic by design).
+        # Services: recorded originals (Spooler included: it was Automatic before Apply).
         Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "LanmanServer" -and $StartupType -eq "Automatic" }
         Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "RemoteRegistry" -and $StartupType -eq "Manual" }
         Should -Invoke Set-Service -Times 1 -ParameterFilter { $Name -eq "Spooler" -and $StartupType -eq "Automatic" }
@@ -161,7 +161,10 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
     }
 
     It "Undo restores no DNS or RDP prior when the undo blobs cannot be decrypted" {
-        $undo = Get-Content -LiteralPath $script:undoFile -Raw | ConvertFrom-Json
+        # The finished Undo above retired the record; bring that copy back with damaged blobs.
+        $retired = @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json" | Sort-Object Name)
+        $retired.Count | Should -BeGreaterOrEqual 1
+        $undo = Get-Content -LiteralPath $retired[-1].FullName -Raw | ConvertFrom-Json
         $undo.DnsSnapshotProtected = "AAAA" + $undo.DnsSnapshotProtected.Substring(4)
         $undo.RdpHostPriorProtected = "AAAA" + $undo.RdpHostPriorProtected.Substring(4)
         ($undo | ConvertTo-Json -Depth 10) | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force

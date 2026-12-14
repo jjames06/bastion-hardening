@@ -196,3 +196,38 @@ Describe "Sandbox path checks" {
         { Set-Content -LiteralPath $outside -Value "x" } | Should -Throw "*BASTION TEST SAFETY NET*"
     }
 }
+
+Describe "System tests run only on a GitHub-hosted runner or by explicit opt-in" {
+    BeforeAll {
+        $script:SavedGate = @{}
+        foreach ($n in "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "BASTION_TESTS_ALLOW_SYSTEM") {
+            $script:SavedGate[$n] = [Environment]::GetEnvironmentVariable($n, "Process")
+        }
+        function Set-GateEnv([string]$Actions, [string]$Runner, [string]$Allow) {
+            [Environment]::SetEnvironmentVariable("GITHUB_ACTIONS", $Actions, "Process")
+            [Environment]::SetEnvironmentVariable("RUNNER_ENVIRONMENT", $Runner, "Process")
+            [Environment]::SetEnvironmentVariable("BASTION_TESTS_ALLOW_SYSTEM", $Allow, "Process")
+        }
+    }
+    AfterAll {
+        foreach ($n in $script:SavedGate.Keys) { [Environment]::SetEnvironmentVariable($n, $script:SavedGate[$n], "Process") }
+    }
+
+    It "allows <Why>" -ForEach @(
+        @{ Why = "a GitHub-hosted runner"; A = "true"; R = "github-hosted"; S = $null }
+        @{ Why = "the explicit opt-in on a throwaway machine"; A = $null; R = $null; S = "1" }
+    ) {
+        Set-GateEnv $A $R $S
+        Test-BastionSystemTestsAllowed | Should -BeTrue
+    }
+
+    It "refuses <Why>" -ForEach @(
+        @{ Why = "a self-hosted runner (it may be a real PC)"; A = "true"; R = "self-hosted"; S = $null }
+        @{ Why = "GITHUB_ACTIONS alone (easy to set by hand)"; A = "true"; R = $null; S = $null }
+        @{ Why = "nothing set (a normal PC)"; A = $null; R = $null; S = $null }
+        @{ Why = "an opt-in value other than 1"; A = $null; R = $null; S = "yes" }
+    ) {
+        Set-GateEnv $A $R $S
+        Test-BastionSystemTestsAllowed | Should -BeFalse
+    }
+}

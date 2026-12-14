@@ -63,7 +63,14 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             }
             $script:FakeDns = @{ 7 = @("192.168.1.1", "192.168.1.2"); 9 = @() }
             $script:FakeTs = @{ fDenyTSConnections = 0 }
+            $script:FakeProfiles = @{
+                Domain  = @{ Enabled = "True"; DefaultInboundAction = "NotConfigured"; DefaultOutboundAction = "NotConfigured" }
+                Private = @{ Enabled = "True"; DefaultInboundAction = "NotConfigured"; DefaultOutboundAction = "NotConfigured" }
+                Public  = @{ Enabled = "True"; DefaultInboundAction = "NotConfigured"; DefaultOutboundAction = "NotConfigured" }
+            }
         }
+        $script:Shown = [System.Collections.Generic.List[string]]::new()
+        function Get-ShownText { return ($script:Shown -join "`n") }
 
         function Get-FakeRule([string]$Name) {
             foreach ($g in $script:FakeRules.Keys) {
@@ -113,7 +120,21 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         Mock Set-NetFirewallRule {
             foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } }
         }
-        Mock Set-NetFirewallProfile { }
+        Mock Get-NetFirewallProfile {
+            foreach ($n in @("Domain", "Private", "Public")) {
+                $p = $script:FakeProfiles[$n]
+                [PSCustomObject]@{ Name = $n; Enabled = $p.Enabled; DefaultInboundAction = $p.DefaultInboundAction; DefaultOutboundAction = $p.DefaultOutboundAction }
+            }
+        }
+        Mock Set-NetFirewallProfile {
+            foreach ($n in @(@($Profile) + @($Name) | Where-Object { $_ })) {
+                $p = $script:FakeProfiles[[string]$n]
+                if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
+                if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
+                if ($PSBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
+            }
+        }
+        Mock Write-Host { [void]$script:Shown.Add([string]$Object) }
         Mock Get-ItemProperty { [PSCustomObject]@{ fDenyTSConnections = $script:FakeTs.fDenyTSConnections } } -ParameterFilter { $Path -eq $script:TsKey }
         Mock Set-ItemProperty { $script:FakeTs.fDenyTSConnections = [int]$Value } -ParameterFilter { $Path -eq $script:TsKey -and $Name -eq "fDenyTSConnections" }
 
@@ -184,7 +205,121 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $script:FakeTs.fDenyTSConnections | Should -Be 0
             $script:FakeServices.TermService.StartType | Should -Be "Automatic"
             $script:FakeServices.TermService.Status | Should -Be "Running"
+            $script:FakeProfiles.Public.DefaultInboundAction | Should -Be "NotConfigured" -Because "Undo puts the firewall profile defaults back"
+            $script:FakeProfiles.Private.DefaultOutboundAction | Should -Be "NotConfigured"
             Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "a finished Undo retires the record (renamed, locked down) so the next Apply starts fresh" {
+            Test-Path -LiteralPath $script:undoFile | Should -BeFalse
+            $done = @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:undoFile) -Filter "Bastion-LastApply.undone-*.json")
+            $done.Count | Should -BeGreaterOrEqual 1
+            Get-ShownText | Should -Match "could not restore 0"
+        }
+    }
+
+    Context "Apply, Undo, user change, Apply, Undo (review B1)" {
+        BeforeAll {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:DnsProviderId = "Quad9"
+        }
+
+        It "the second Undo brings back the state from before the SECOND Apply, not the first" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Invoke-UndoHardening
+            # The owner changes things on purpose after the first Undo.
+            $script:FakeTs.fDenyTSConnections = 1
+            $script:FakeServices.TermService.StartType = "Manual"
+            $script:FakeServices.RemoteRegistry.StartType = "Disabled"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled = "False"
+            $script:FakeDns[7] = @("192.168.1.53")
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Invoke-UndoHardening
+            $script:FakeTs.fDenyTSConnections | Should -Be 1 -Because "the owner turned Remote Desktop off before the second Apply"
+            $script:FakeServices.TermService.StartType | Should -Be "Manual"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Disabled"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "False"
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.53"
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+
+    Context "Print Spooler" {
+        BeforeEach {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:Shown.Clear()
+        }
+
+        It "Undo puts Spooler back to Manual when it was Manual before Apply (not Automatic)" {
+            $script:FakeServices.Spooler = @{ Status = "Stopped"; StartType = "Manual" }
+            Invoke-ApplyHardening -SkipRestorePrompt
+            $script:FakeServices.Spooler.StartType | Should -Be "Disabled"
+            Invoke-UndoHardening
+            $script:FakeServices.Spooler.StartType | Should -Be "Manual"
+            $script:FakeServices.Spooler.Status | Should -Be "Stopped" -Because "Undo starts only services that were Automatic"
+        }
+
+        It "Undo leaves Spooler alone when the record has no Spooler entry, and says how to turn printing on" {
+            $script:FakeServices.Spooler.StartType = "Disabled"
+            $rec = @{ Timestamp = "t"; ScriptVersion = $script:Config.ScriptVersion; SectionsRun = @("HighRiskServices")
+                DisabledServices = @(@{ Name = "RemoteRegistry"; Original = "Manual" }); FirewallGroups = @() }
+            ($rec | ConvertTo-Json -Depth 5) | Out-File -LiteralPath $script:undoFile -Encoding utf8
+            Invoke-UndoHardening
+            $script:FakeServices.Spooler.StartType | Should -Be "Disabled"
+            Should -Invoke Set-Service -Times 0 -Exactly -ParameterFilter { $Name -eq "Spooler" }
+            $text = Get-ShownText
+            $text | Should -Match "Print Spooler"
+            $text | Should -Match "Recovery"
+        }
+    }
+
+    Context "Undo reports what it could not restore" {
+        BeforeEach {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:Shown.Clear()
+        }
+
+        It "lists a service it could not restore, counts it, and keeps only that part for next time" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Mock Set-Service { throw "Access is denied (test)" } -ParameterFilter { $Name -eq "LanmanServer" }
+            Invoke-UndoHardening
+            $text = Get-ShownText
+            $text | Should -Match "could not restore 1"
+            $text | Should -Match "LanmanServer"
+            $text | Should -Match "Access is denied \(test\)"
+            $text | Should -Not -Match "could not restore 0"
+            $left = Read-BastionUndoData
+            @($left.DisabledServices | ForEach-Object { $_.Name }) | Should -Be @("LanmanServer")
+            @($left.FirewallGroups | Where-Object { $_ }).Count | Should -Be 0
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual" -Because "the rest of Undo still ran"
+        }
+
+        It "with no record at all: says there is nothing to undo, asks nothing and changes nothing" {
+            Invoke-UndoHardening
+            Should -Invoke Read-ConfirmYes -Times 0 -Exactly -Scope It
+            Should -Invoke Set-Service -Times 0 -Exactly -Scope It
+            Should -Invoke Start-Service -Times 0 -Exactly -Scope It
+            Get-ShownText | Should -Match "nothing to undo"
+        }
+    }
+
+    Context "A crash part way through Apply keeps what was already recorded" {
+        BeforeAll {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+        }
+
+        It "the firewall record is on disk although a later section stopped Apply" {
+            Mock Disable-BastionService { throw "crash (test)" }
+            { Invoke-ApplyHardening -SkipRestorePrompt } | Should -Throw "*crash (test)*"
+            $u = Read-BastionUndoData
+            $u | Should -Not -BeNullOrEmpty
+            @($u.FirewallGroups) | Should -Contain "Remote Desktop"
+            @($u.FirewallProfilePriors).Count | Should -Be 3
         }
     }
 
@@ -273,6 +408,30 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         $script:FakeReg.ContainsKey("$($script:PpKey)|NoWarningNoElevationOnInstall") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected
+    }
+
+    It "a full revert retires the CVE record, so a later batch records the value from after the revert" {
+        Reset-FakeRegistry
+        if (Test-Path -LiteralPath $script:cveUndoFile) { Remove-Item -LiteralPath $script:cveUndoFile -Force }
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        Invoke-BastionCveRevertAll
+        Test-Path -LiteralPath $script:cveUndoFile | Should -BeFalse
+        # The owner sets WDigest to 0 by hand, then runs the fixes again and reverts.
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] = 0
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        Invoke-BastionCveRevertAll
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0 -Because "the value from before the SECOND batch"
+        Assert-BastionNoSystemChange -Except $script:CveExpected
+    }
+
+    It "a batch with a CVE record from another Windows account changes nothing" {
+        Reset-FakeRegistry
+        $payload = [ordered]@{ Timestamp = "t"; ScriptVersion = "16.0.2"; ApplyAccount = "OTHERPC\alice"; ItemsProtected = ("AAAA" + (Protect-BastionBlob -PlainText "x").Substring(4)) }
+        ($payload | ConvertTo-Json) | Out-File -LiteralPath $script:cveUndoFile -Encoding utf8
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It
+        Remove-Item -LiteralPath $script:cveUndoFile -Force
     }
 
     It "reverts from a <Name> Bastion-CveUndo.json" -ForEach @(

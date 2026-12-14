@@ -64,6 +64,14 @@ Describe "Test-SafeInstallRoot" {
         @{ Why = "Windows\Fonts"; Path = "C:\Windows\Fonts" }
         @{ Why = "traversal into the Windows folder"; Path = "C:\Apps\..\Windows" }
         @{ Why = "a Windows folder on another allowed volume"; Path = "D:\Windows" }
+        # Review of 16.0.2: names Windows resolves to a different folder than they show.
+        @{ Why = "an NTFS stream suffix into the Windows folder"; Path = 'C:\Windows::$INDEX_ALLOCATION\System32' }
+        @{ Why = "a stream suffix on any folder"; Path = 'D:\Apps:hidden' }
+        @{ Why = "a trailing space in a folder name"; Path = "C:\Windows \Temp" }
+        @{ Why = "trailing dots in a folder name"; Path = "C:\Windows...\Temp" }
+        @{ Why = "a trailing dot on the last folder"; Path = "D:\Apps." }
+        @{ Why = "an 8.3 short name"; Path = "C:\PROGRA~1\WINDOW~1" }
+        @{ Why = "an 8.3 short name for Windows"; Path = "C:\WINDOW~1\Temp" }
     ) {
         $r = Test-SafeInstallRoot -Path $Path -AllowedVolumes $script:Volumes
         $r.Ok | Should -BeFalse

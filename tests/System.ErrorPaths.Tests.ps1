@@ -69,6 +69,7 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
             FirewallGroups = @(); FirewallRulePriors = @(); ProgramsInstalledList = @()
             HasDnsSnapshot = $true; DnsSnapshotProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4))
             RdpHostLocked = $true; RdpHostPriorProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4))
+            ApplyAccount = "OTHERPC\alice"
         }
         ($record | ConvertTo-Json -Depth 6) | Out-File -LiteralPath $script:undoFile -Encoding utf8
         Mock Get-ServiceState { [PSCustomObject]@{ Name = $Name; Status = "Stopped"; StartType = "Disabled" } }
@@ -80,7 +81,13 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
         $text = Get-ShownText
         $text | Should -Match "DNS was not changed"
         $text | Should -Match "Remote Desktop was not changed"
-        $text | Should -Match "Windows account that ran Apply"
+        $text | Should -Match ([regex]::Escape("OTHERPC\alice"))
+        $text | Should -Match "could not restore 2"
+        # The unrestored DNS and RDP parts stay for the account that can read them; the service is done.
+        $left = Read-BastionUndoData
+        $left.DnsSnapshotProtected | Should -Be $record.DnsSnapshotProtected
+        $left.RdpHostPriorProtected | Should -Be $record.RdpHostPriorProtected
+        @($left.DisabledServices | Where-Object { $_ }).Count | Should -Be 0
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog", "Set-Service", "Start-Service")
     }
 
@@ -97,11 +104,11 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
     }
 
     It "CVE revert with a CVE undo record from another Windows user changes nothing and says which account can use it" {
-        $payload = [ordered]@{ Timestamp = (Get-Date).ToString("o"); ScriptVersion = $script:Config.ScriptVersion; ItemsProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)) }
+        $payload = [ordered]@{ Timestamp = (Get-Date).ToString("o"); ScriptVersion = $script:Config.ScriptVersion; ApplyAccount = "OTHERPC\alice"; ItemsProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)) }
         ($payload | ConvertTo-Json) | Out-File -LiteralPath $script:cveUndoFile -Encoding utf8
         Invoke-BastionCveRevertAll
         $text = Get-ShownText
-        $text | Should -Match "Windows account that ran"
+        $text | Should -Match ([regex]::Escape("OTHERPC\alice"))
         $text | Should -Match "Nothing was changed"
         $text | Should -Not -Match "No Bastion CVE undo file"
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")

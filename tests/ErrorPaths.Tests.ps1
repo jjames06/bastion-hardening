@@ -93,7 +93,7 @@ Describe "Apply with an undo file that cannot be read" {
         $script:ApplyFailures = [System.Collections.Generic.List[string]]::new()
     }
 
-    It "keeps a copy of the unreadable file, writes this Apply's record, and says what to do" {
+    It "moves the unreadable file aside, writes this Apply's record, and says what to do" {
         $bad = "{ damaged undo record"
         [System.IO.File]::WriteAllText($script:undoFile, $bad)
         Save-UndoData (New-TestApplyRecord)
@@ -113,10 +113,10 @@ Describe "Apply with an undo file that cannot be read" {
         $text | Should -Match "System Restore"
     }
 
-    It "leaves the unreadable file exactly as it was when no copy can be made, and says Undo was not saved" {
+    It "leaves the unreadable file exactly as it was when it cannot be moved aside, and says Undo was not saved" {
         $bad = "{ damaged undo record"
         [System.IO.File]::WriteAllText($script:undoFile, $bad)
-        Mock Copy-Item { throw "disk full (test)" }
+        Mock Move-Item { throw "disk full (test)" }
         Save-UndoData (New-TestApplyRecord)
 
         [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $bad
@@ -149,7 +149,7 @@ Describe "Known CVE fixes with a CVE undo file that cannot be read" {
         $script:Shown.Clear()
     }
 
-    It "keeps a copy of the unreadable file and saves this batch DPAPI-only" {
+    It "moves the unreadable file aside and saves this batch DPAPI-only" {
         $bad = "not json at all"
         [System.IO.File]::WriteAllText($script:cveUndoFile, $bad)
         Save-BastionCveUndo -Batch (New-TestCveBatch) | Should -BeTrue
@@ -166,10 +166,10 @@ Describe "Known CVE fixes with a CVE undo file that cannot be read" {
         $text | Should -Match "System Restore"
     }
 
-    It "leaves the unreadable file as it was and reports nothing saved when no copy can be made" {
+    It "leaves the unreadable file as it was and reports nothing saved when it cannot be moved aside" {
         $bad = "not json at all"
         [System.IO.File]::WriteAllText($script:cveUndoFile, $bad)
-        Mock Copy-Item { throw "disk full (test)" }
+        Mock Move-Item { throw "disk full (test)" }
         Save-BastionCveUndo -Batch (New-TestCveBatch) | Should -BeFalse
         [System.IO.File]::ReadAllText($script:cveUndoFile) | Should -Be $bad
         Get-ShownText | Should -Match "NOT saved"
@@ -183,19 +183,19 @@ Describe "Known CVE fixes with a CVE undo file that cannot be read" {
 Describe "Undo data from another Windows user (DPAPI)" {
     BeforeEach { $script:Shown.Clear() }
 
-    It "the DNS snapshot reader says which account can read it and what to do instead" {
-        $u = [PSCustomObject]@{ DnsSnapshotProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)); HasDnsSnapshot = $true }
+    It "the DNS snapshot reader names the account that can read it and what to do instead" {
+        $u = [PSCustomObject]@{ DnsSnapshotProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)); HasDnsSnapshot = $true; ApplyAccount = "OTHERPC\alice" }
         Get-BastionDnsSnapshotFromUndo -UndoData $u | Should -BeNullOrEmpty
         $text = Get-ShownText
-        $text | Should -Match "Windows account that ran Apply"
+        $text | Should -Match ([regex]::Escape("OTHERPC\alice"))
         $text | Should -Match "Recovery"
     }
 
-    It "the Remote Desktop prior reader says which account can read it and what to do instead" {
-        $u = [PSCustomObject]@{ RdpHostPriorProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)); RdpHostLocked = $true }
+    It "the Remote Desktop prior reader names the account that can read it and what to do instead" {
+        $u = [PSCustomObject]@{ RdpHostPriorProtected = ("AAAA" + (Protect-BastionBlob -PlainText "another user").Substring(4)); RdpHostLocked = $true; ApplyAccount = "OTHERPC\alice" }
         Get-BastionRdpHostPriorFromUndo -UndoData $u | Should -BeNullOrEmpty
         $text = Get-ShownText
-        $text | Should -Match "Windows account that ran Apply"
+        $text | Should -Match ([regex]::Escape("OTHERPC\alice"))
         $text | Should -Match "Recovery"
     }
 

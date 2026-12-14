@@ -98,6 +98,12 @@ Describe "Bastion-Config.json save and load" {
         Test-Path -LiteralPath $script:configFile | Should -BeTrue
         Test-BastionPathInSandbox -Path $script:configFile | Should -BeTrue
         Should -Invoke Set-Acl -Times 1 -ParameterFilter { $LiteralPath -eq $script:configFile }
+        # By SID, so it works on Windows in any language (names are localized).
+        Should -Invoke Set-Acl -Times 1 -ParameterFilter {
+            if ($LiteralPath -ne $script:configFile) { return $false }
+            $ids = @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
+            ($ids -join ",") -eq "S-1-5-18,S-1-5-32-544"
+        }
         $json = Get-Content -LiteralPath $script:configFile -Raw | ConvertFrom-Json
         $json.Version | Should -Be $script:Config.ScriptVersion
     }
@@ -204,18 +210,20 @@ Describe "Data folder lockdown runs once per folder per session" {
         @(Select-String -LiteralPath $script:logFile -Pattern "acl-once line").Count | Should -Be 5
     }
 
-    It "asks for SYSTEM and Administrators only, protected from inheritance, inherited by new files" {
+    It "asks for SYSTEM and Administrators only (by SID), owned by Administrators, protected, inherited by new files" {
         $dir = Use-FreshDataFolder -Name "acl-shape"
         Write-Log "acl-shape line" -NoConsole
         Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter {
             if ($LiteralPath -ne $dir) { return $false }
             if (-not $AclObject.AreAccessRulesProtected) { return $false }
-            $rules = @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.NTAccount]))
+            # Owner Administrators: a standard user who created the folder first cannot rewrite the ACL.
+            if ($AclObject.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne "S-1-5-32-544") { return $false }
+            $rules = @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
             $ids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
             $inheritOk = @($rules | Where-Object {
                     $_.InheritanceFlags -ne ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -or
                     $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" }).Count -eq 0
-            ($ids -join ",") -eq "BUILTIN\Administrators,NT AUTHORITY\SYSTEM" -and $inheritOk
+            ($ids -join ",") -eq "S-1-5-18,S-1-5-32-544" -and $inheritOk
         }
     }
 
