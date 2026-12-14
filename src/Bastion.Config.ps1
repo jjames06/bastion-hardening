@@ -208,10 +208,13 @@ function Ensure-BastionPaths {
         foreach ($p in @($script:Config.LogDirectory, $script:tempDir, $backupDir)) {
             if (-not (Test-Path -LiteralPath $p)) {
                 New-Item -Path $p -ItemType Directory -Force -ErrorAction Stop | Out-Null
+                # A folder created now has default (inherited) permissions: lock it again.
+                if ($p -eq $script:Config.LogDirectory) { Reset-BastionDirectoryAclState -Path $p }
             }
         }
         # Lock the Bastion-owned data root so logs/session inherit SYSTEM+Admins.
-        # Never ACL a legacy flat C:\Temp (leaf is not "Bastion").
+        # Never ACL a legacy flat C:\Temp (leaf is not "Bastion"). Runs on every log line, but
+        # Set-BastionSensitiveDirectoryAcl does the work once per folder per session.
         Set-BastionSensitiveDirectoryAcl -Path $script:Config.LogDirectory
         if (-not $script:sessionFile) {
             $script:sessionFile = Join-Path $script:Config.LogDirectory "Bastion-Session.json"
@@ -491,6 +494,22 @@ function Set-BastionSensitiveFileAcl {
 
 # Data folder whose skipped directory ACL was already logged this session (see below).
 $script:BastionDirAclSkipNoted = $null
+# Data folders already locked (or tried and failed) this session, keyed by lower-case path.
+# Set-BastionSensitiveDirectoryAcl runs on every log line; the ACL only needs writing once.
+$script:BastionDirAclDone = @{}
+
+function Reset-BastionDirectoryAclState {
+    <#
+    .SYNOPSIS
+      Forget that a data folder was locked, so the next Ensure-BastionPaths locks it again.
+    .DESCRIPTION
+      WHY: Ensure-BastionPaths calls this when it has just created the folder (it was deleted
+            mid-session): a new folder starts with inherited permissions, not Bastion's.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    if ($null -eq $script:BastionDirAclDone) { $script:BastionDirAclDone = @{} }
+    $script:BastionDirAclDone.Remove($Path.TrimEnd('\').ToLowerInvariant())
+}
 
 function Set-BastionSensitiveDirectoryAcl {
     <#
@@ -505,10 +524,17 @@ function Set-BastionSensitiveDirectoryAcl {
             assessing DPAPI: we encrypt undo blobs, we do not encrypt logs.
       SAFETY: Only runs when the folder leaf is "Bastion". Never ACL C:\Temp
             (legacy flat layout) or an unrelated path.
-      RETURN: None. Failures log Warning and leave prior ACL.
+      PERFORMANCE: Called on every log line (Write-Log -> Ensure-BastionPaths). The ACL is
+            read and written once per folder per session; a folder Ensure-BastionPaths
+            creates anew is locked again (Reset-BastionDirectoryAclState).
+      RETURN: None. A failure is logged once per folder per session as a Warning and the
+            prior ACL is left as it was.
     #>
     param([Parameter(Mandatory)][string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    if ($null -eq $script:BastionDirAclDone) { $script:BastionDirAclDone = @{} }
+    $aclKey = $Path.TrimEnd('\').ToLowerInvariant()
+    if ($script:BastionDirAclDone.ContainsKey($aclKey)) { return }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
     $leaf = Split-Path -Leaf $Path
     if ($leaf -ne "Bastion") {
@@ -534,9 +560,12 @@ function Set-BastionSensitiveDirectoryAcl {
             )
             $acl.AddAccessRule($rule)
         }
+        # Mark first: Set-Acl or a log line below must never re-enter this work for the same folder.
+        $script:BastionDirAclDone[$aclKey] = $true
         Set-Acl -LiteralPath $Path -AclObject $acl
     } catch {
-        Write-Log ("Set-BastionSensitiveDirectoryAcl failed: {0}" -f $_.Exception.Message) -Level Warning
+        $script:BastionDirAclDone[$aclKey] = $true
+        Write-Log ("Bastion could not restrict the Bastion data folder {0} to SYSTEM and Administrators ({1}). Bastion keeps working; its logs there may be readable by other users of this PC. Run Bastion from Bastion-Hardening.bat as an administrator to fix this." -f $Path, $_.Exception.Message) -Level Warning
     }
 }
 
