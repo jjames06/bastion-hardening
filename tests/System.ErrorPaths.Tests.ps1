@@ -29,6 +29,7 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
         Mock Start-Sleep { }
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         Mock Read-ConfirmYes { $true }
         $script:Shown = [System.Collections.Generic.List[string]]::new()
         Mock Write-Host { [void]$script:Shown.Add([string]$Object) }

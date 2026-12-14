@@ -27,6 +27,7 @@ Describe "Apply restore-point gate" -Tag "System" -Skip:(-not $script:AllowSyste
         Mock Start-Sleep { }
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         $script:LoggingOnly = @("Write-EventLog", "New-EventLog")
         Add-BastionPassthroughMock -CommandName Test-Path
         Add-BastionPassthroughMock -CommandName Get-ItemProperty

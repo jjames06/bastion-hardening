@@ -612,6 +612,38 @@ function Read-YesNo([string]$Prompt) {
     }
 }
 
+function Read-BastionExactYesNo([string]$Prompt = "  Type Y or N") {
+    <#
+    .SYNOPSIS
+      Read a capital Y or a capital N, for a question where both answers change what Bastion does.
+    .DESCRIPTION
+      WHAT: Accepts exactly "Y" or "N" (spaces around are ignored). Anything else, lower case
+            included, asks again. After 12 invalid answers it gives up and returns "".
+      WHY: Same exact-case rule as YES (Read-ConfirmYes). Read-YesNo treats N as the safe
+            cancel; here N ("keep using the old record") is a real choice, so neither answer
+            is assumed (16.0.2 review 2, BL1).
+      RETURN: "Y", "N", or "" (cancelled: the caller changes nothing).
+    #>
+    $tries = 0
+    while ($true) {
+        $tries++
+        if ($tries -gt 12) {
+            Write-Host "  Too many invalid inputs; cancelling. Nothing was changed." -ForegroundColor Red
+            return ""
+        }
+        try {
+            $raw = Read-Host $Prompt
+            $a = if ($null -eq $raw) { "" } else { ([string]$raw).Trim() }
+        } catch {
+            Write-Host "  Input error. Type a capital Y or capital N." -ForegroundColor Red
+            continue
+        }
+        if ($a -ceq "Y") { return "Y" }
+        if ($a -ceq "N") { return "N" }
+        Write-Host "  Invalid input. Type a capital Y or capital N, then press Enter." -ForegroundColor Red
+    }
+}
+
 function Read-ConfirmYes([string]$Prompt = "  Type YES to proceed") {
     <#
     .SYNOPSIS

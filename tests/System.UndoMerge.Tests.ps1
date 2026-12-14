@@ -31,6 +31,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         Mock Start-Sleep { }
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         Mock Read-YesNo { "N" }
         Mock Read-ConfirmYes { $true }
         Add-BastionPassthroughMock -CommandName Test-Path
@@ -345,6 +346,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
 
         It "restores every 16.0.1 prior; firewall groups fall back to every inbound rule (16.0.1 kept no per-rule record)" {
             Invoke-UndoHardening
+            Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0.1 record is asked about before YES (review 2, BL1); N keeps using it"
             $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
             $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
             $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
@@ -371,6 +373,7 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         Add-BastionPassthroughMock -CommandName Test-Path
         Add-BastionPassthroughMock -CommandName Get-ItemProperty
 
@@ -444,6 +447,7 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         $text = [System.IO.File]::ReadAllText((Join-Path $script:FixtureDir $Fixture)).Replace("__CVE_ITEMS_DPAPI__", (Protect-BastionBlob -PlainText $items))
         Set-Content -LiteralPath $script:cveUndoFile -Value $text -Encoding UTF8
         Invoke-BastionCveRevertAll
+        Should -Invoke Read-BastionExactYesNo -Times 1 -Exactly -Scope It -Because "a 16.0 or 16.0.1 CVE record is asked about first; N keeps using it"
         $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
         $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
         Assert-BastionNoSystemChange -Except $script:CveExpected

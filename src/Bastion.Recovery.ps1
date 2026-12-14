@@ -107,6 +107,20 @@ function Invoke-UndoHardening {
         Wait-ForKey
         return
     }
+    # 16.0 and 16.0.1 kept the record after Undo: ask whether it was already used (review 2, BL1).
+    $older = Resolve-BastionOlderVersionRecord -Kind Undo -Path $script:undoFile -Data $undoData
+    if (-not $older.Ok) {
+        Write-Host ("  {0}" -f $older.Message) -ForegroundColor Yellow
+        Wait-ForKey
+        return
+    }
+    if ($older.Decision -eq "SetAside") {
+        Write-Host ("  {0}" -f $older.Message) -ForegroundColor Green
+        Write-Host "  There is nothing to undo now, so Undo stops here. Nothing was changed." -ForegroundColor White
+        Write-Host "  If something still looks wrong, use the Recovery hubs (main menu 9) or System Restore." -ForegroundColor White
+        Wait-ForKey
+        return
+    }
     if (-not (Read-ConfirmYes -Prompt "  Type YES to attempt Undo")) { return }
 
     $restored = 0

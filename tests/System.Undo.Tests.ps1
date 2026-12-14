@@ -31,6 +31,7 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
         Mock Start-Sleep { }
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         Mock Read-YesNo { "N" }
         Mock Read-ConfirmYes { $true }
         Add-BastionPassthroughMock -CommandName Test-Path
@@ -185,6 +186,7 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
         Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
         Mock Write-EventLog { }
         Mock New-EventLog { }
+        Mock Read-BastionExactYesNo { "N" }   # 16.0 or 16.0.1 record question: keep using it (the N path)
         Add-BastionPassthroughMock -CommandName Test-Path
         Add-BastionPassthroughMock -CommandName Get-ItemProperty
 

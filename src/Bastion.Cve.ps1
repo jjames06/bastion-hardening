@@ -296,6 +296,12 @@ function Test-BastionCveUndoReady {
         $next = if ($acct -and $acct -ine (Get-BastionCurrentAccountName)) { "Sign in as $acct and revert those fixes first (Recovery, main menu 9 > 7), or move" } else { "Move" }
         return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record {0}, so Bastion could not add new fixes to it. {1} the file {2} out of the folder (for example to your Desktop) to start a new record; System Restore can still reverse the earlier fixes." -f (Get-BastionCveUndoBlockedText -Record $u), $next, $path) }
     }
+    if ($u -and @(@($u.Items) | Where-Object { $_ }).Count -gt 0) {
+        # 16.0 and 16.0.1 kept the CVE record after a revert: ask whether it was already used.
+        $q = Resolve-BastionOlderVersionRecord -Kind Cve -Path $path -Data $u
+        if (-not $q.Ok) { return @{ Ok = $false; Message = ("The CVE fixes did not start. " + $q.Message) } }
+        return @{ Ok = $true; Message = $q.Message }
+    }
     return @{ Ok = $true; Message = $null }
 }
 
@@ -1353,6 +1359,16 @@ function Invoke-BastionCveRevertAll {
         Write-Status "No Bastion CVE undo file (nothing to reverse)." "Already"
         return
     }
+    # 16.0 and 16.0.1 kept the CVE record after a revert: ask whether it was already used.
+    $older = Resolve-BastionOlderVersionRecord -Kind Cve -Path (Get-BastionCveUndoPath) -Data $u
+    if (-not $older.Ok) {
+        Write-Status $older.Message "Warn"
+        return
+    }
+    if ($older.Decision -eq "SetAside") {
+        Write-Status ("{0} There is nothing to reverse now. Nothing was changed." -f $older.Message) "Info"
+        return
+    }
     Write-Host ("    Reverting {0} recorded item(s) from {1}" -f @($u.Items).Count, $u.Timestamp) -ForegroundColor Yellow
     $failed = [System.Collections.Generic.List[object]]::new()
     $done = 0
@@ -1571,7 +1587,16 @@ function Show-CveRecoveryMenu {
                 Wait-ForKey "Press any key..."
             }
             "2" {
-                if ((Read-YesNo -Prompt "  Restore recorded CVE registry/protocol values (Y/N)?") -eq "Y") {
+                # A record from 16.0 or 16.0.1 is asked about first, before this Y/N (review 2, BL1).
+                $older = @{ Ok = $true; Decision = "Current"; Message = $null }
+                if ($uState -eq "Ok" -and $u -and @(@($u.Items) | Where-Object { $_ }).Count -gt 0) {
+                    $older = Resolve-BastionOlderVersionRecord -Kind Cve -Path (Get-BastionCveUndoPath) -Data $u
+                }
+                if (-not $older.Ok) {
+                    Write-Status $older.Message "Warn"
+                } elseif ($older.Decision -eq "SetAside") {
+                    Write-Status ("{0} There is nothing to reverse now. Nothing was changed." -f $older.Message) "Info"
+                } elseif ((Read-YesNo -Prompt "  Restore recorded CVE registry/protocol values (Y/N)?") -eq "Y") {
                     Invoke-BastionCveRevertAll
                 }
                 Wait-ForKey "Press any key..."

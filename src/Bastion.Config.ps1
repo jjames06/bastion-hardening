@@ -1989,48 +1989,113 @@ function Complete-BastionUndoRecord {
     return @{ Ok = $true; Retired = $retired }
 }
 
+# Records from 16.0 or 16.0.1 the owner chose to keep (answer N) in this session, by path, time
+# and size, so Apply's check and the save after it, or two checks in one CVE run, ask once.
+$script:BastionLegacyRecordKept = @{}
+
+function Test-BastionRecordFromOlderVersion {
+    <#
+    .SYNOPSIS
+      True for an undo or CVE undo record written by 16.0 or 16.0.1 (no ApplyAccount).
+    .DESCRIPTION
+      WHY: 16.0.2 writes ApplyAccount into every record and retires the record after Undo.
+            16.0 and 16.0.1 did neither, so their record may hold settings an Undo already put
+            back. Nothing in the file says whether that Undo ran.
+    #>
+    param($Data)
+    if ($null -eq $Data) { return $false }
+    $acct = ""
+    try { $acct = [string]$Data.ApplyAccount } catch {}
+    return [string]::IsNullOrWhiteSpace($acct)
+}
+
+function Resolve-BastionOlderVersionRecord {
+    <#
+    .SYNOPSIS
+      Ask the owner once whether an undo or CVE undo record from 16.0 or 16.0.1 was already used.
+    .DESCRIPTION
+      WHAT: For a record with work in it and no ApplyAccount, shows one question before the
+            YES prompt of Apply, Undo or the CVE fixes (16.0.2 review 2, BL1):
+              Y = set the old record aside (renamed to <name>.undone-<time>.json, locked down,
+                  kept for support) and start fresh;
+              N = keep using it (remembered for this record for the rest of the session);
+              anything else re-asks; 12 invalid answers cancel.
+      WHY: 16.0 and 16.0.1 kept the record after Undo. A later Apply merged under it, so the
+            next Undo put back settings from before the FIRST cycle and undid changes the owner
+            made since (for example turning Print Spooler back on). No setting on the PC can
+            tell reliably whether that Undo ran, so the owner decides; the earlier guess from
+            service states is gone.
+      RETURN: @{ Ok = [bool]; Decision = "Current"|"Keep"|"SetAside"|"Cancel"; Message }.
+              Ok false (Cancel, or the file could not be moved): the caller changes nothing.
+    #>
+    param(
+        [Parameter(Mandatory)][ValidateSet("Undo", "Cve")][string]$Kind,
+        [Parameter(Mandatory)][string]$Path,
+        $Data
+    )
+    if (-not (Test-BastionRecordFromOlderVersion -Data $Data)) { return @{ Ok = $true; Decision = "Current"; Message = $null } }
+    $key = $Path
+    try {
+        $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $key = "{0}|{1}|{2}" -f $Path, $fi.LastWriteTimeUtc.Ticks, $fi.Length
+    } catch {}
+    if ($null -eq $script:BastionLegacyRecordKept) { $script:BastionLegacyRecordKept = @{} }
+    if ($script:BastionLegacyRecordKept.ContainsKey($key)) { return @{ Ok = $true; Decision = "Keep"; Message = $null } }
+
+    $ver = ""
+    try { $ver = [string]$Data.ScriptVersion } catch {}
+    if ([string]::IsNullOrWhiteSpace($ver)) { $ver = "16.0 or 16.0.1" }
+    Write-Host ""
+    if ($Kind -eq "Undo") {
+        Write-Host ("  Bastion found an undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
+        Write-Host "  Did you run Undo after your last Apply with that version?" -ForegroundColor Yellow
+    } else {
+        Write-Host ("  Bastion found a CVE undo record from an older version ({0})." -f $ver) -ForegroundColor Yellow
+        Write-Host "  Did you revert the CVE fixes (Recovery, main menu 9 > 7) after you last ran them with that version?" -ForegroundColor Yellow
+    }
+    Write-Host "    Y = yes, set the old record aside and start fresh (recommended if you are not sure: System Restore still works)." -ForegroundColor White
+    Write-Host "    N = no, keep using it." -ForegroundColor White
+    Write-Host "  (That version kept the record after Undo, so Bastion cannot tell by itself.)" -ForegroundColor DarkGray
+    $answer = Read-BastionExactYesNo -Prompt "  Type Y or N (capital letter)"
+    $what = $(if ($Kind -eq "Undo") { "undo record" } else { "CVE undo record" })
+    if ($answer -ceq "N") {
+        $script:BastionLegacyRecordKept[$key] = $true
+        Write-Log ("Owner chose to keep the {0} from {1}: {2}" -f $what, $ver, $Path) -NoConsole
+        return @{ Ok = $true; Decision = "Keep"; Message = $null }
+    }
+    if ($answer -cne "Y") {
+        Write-Log ("Question about the {0} from {1} was cancelled; nothing changed." -f $what, $ver) -NoConsole
+        return @{ Ok = $false; Decision = "Cancel"; Message = "Nothing was changed. No answer was given to the question about the older record; run it again and type Y or N." }
+    }
+    try {
+        $dest = Get-BastionRetiredRecordPath -Path $Path
+        Move-Item -LiteralPath $Path -Destination $dest -ErrorAction Stop
+        Set-BastionSensitiveFileAcl -Path $dest
+        Write-Log ("Owner said the {0} from {1} was already used; set aside as {2}" -f $what, $ver, $dest) -NoConsole
+        return @{ Ok = $true; Decision = "SetAside"; Message = ("The old {0} was set aside as {1} in {2} (kept for support). Bastion starts a new record." -f $what, (Split-Path -Leaf $dest), (Split-Path -Parent $dest)) }
+    } catch {
+        return @{ Ok = $false; Decision = "Cancel"; Message = ("Nothing was changed. Bastion could not set the old {0} aside ({1}). Move the file {2} out of that folder (for example to your Desktop), then try again." -f $what, $_.Exception.Message, $Path) }
+    }
+}
+
 function Test-BastionApplyUndoReady {
     <#
     .SYNOPSIS
       Before Apply asks for YES: make sure its undo record can be saved.
     .DESCRIPTION
-      WHAT: Missing or readable record -> Ok (a 16.0.1-or-earlier record that looks already
-            undone is set aside first). Unreadable record -> move it aside (kept for
-            support) -> Ok with a message. If it cannot be moved -> not Ok: Apply must stop
-            before it changes anything, because Undo could not reverse it.
+      WHAT: Missing or readable record -> Ok. A record from 16.0 or 16.0.1 with work in it:
+            the owner is asked first (Resolve-BastionOlderVersionRecord). Unreadable or
+            untrusted record -> move it aside (kept for support) -> Ok with a message. If it
+            cannot be moved, or the question is cancelled -> not Ok: Apply must stop before it
+            changes anything.
       RETURN: @{ Ok = [bool]; Message = [string] or $null }.
     #>
     $st = Read-BastionUndoRecordState
     if ($st.State -eq "Ok") {
-        # 16.0.1 and earlier never retired the record after Undo. When none of the services it
-        # lists is turned off now, that Undo most likely ran: set the record aside so this Apply
-        # does not merge under settings the owner may have changed since (same reason as
-        # Complete-BastionUndoRecord). A record without services cannot be judged and is kept.
-        $old = $st.Data
-        $acct = ""
-        try { $acct = [string]$old.ApplyAccount } catch {}
-        if ([string]::IsNullOrWhiteSpace($acct)) {
-            $present = 0
-            $off = 0
-            foreach ($e in @($old.DisabledServices)) {
-                if ($null -eq $e -or -not $e.Name) { continue }
-                $svc = Get-ServiceState ([string]$e.Name)
-                if (-not $svc) { continue }
-                $present++
-                if ([string]$svc.StartType -eq "Disabled") { $off++ }
-            }
-            if ($present -gt 0 -and $off -eq 0) {
-                try {
-                    $dest = Get-BastionRetiredRecordPath -Path $script:undoFile
-                    Move-Item -LiteralPath $script:undoFile -Destination $dest -ErrorAction Stop
-                    Set-BastionSensitiveFileAcl -Path $dest
-                    return @{ Ok = $true; Message = ("Bastion found an undo record from version {0} whose changes look already undone (none of the services it lists is turned off now). It was set aside as {1}, and this Apply starts a new record." -f [string]$old.ScriptVersion, (Split-Path -Leaf $dest)) }
-                } catch {
-                    return @{ Ok = $false; Message = ("Apply did not start. Nothing was changed. Bastion's undo record from version {0} ({1}) looks already undone, but it could not be set aside ({2}). Move that file out of the folder (for example to your Desktop), then run Apply again." -f [string]$old.ScriptVersion, $script:undoFile, $_.Exception.Message) }
-                }
-            }
-        }
-        return @{ Ok = $true; Message = $null }
+        if (-not (Test-BastionUndoRecordHasWork -UndoData $st.Data)) { return @{ Ok = $true; Message = $null } }
+        $q = Resolve-BastionOlderVersionRecord -Kind Undo -Path $script:undoFile -Data $st.Data
+        if (-not $q.Ok) { return @{ Ok = $false; Message = ("Apply did not start. " + $q.Message) } }
+        return @{ Ok = $true; Message = $q.Message }
     }
     if ($st.State -notin @("Unreadable", "Untrusted")) { return @{ Ok = $true; Message = $null } }
     $problem = Get-BastionRecordProblemText -FileState $st

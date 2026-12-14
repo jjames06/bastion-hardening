@@ -394,37 +394,4 @@ Describe "A saved install choice on a drive that is not connected" {
     }
 }
 
-Describe "An undo record from 16.0.1 or earlier that was already undone" {
-    # 16.0 and 16.0.1 never retired the record after Undo. If none of the services it lists is
-    # turned off now, that Undo most likely ran: merging under it would bring back old settings.
-    BeforeEach { Clear-TestDataFiles }
-
-    It "is set aside before Apply when none of its services is off now" {
-        $old = @{ Timestamp = "t"; ScriptVersion = "16.0.1"; DisabledServices = @(@{ Name = "RemoteRegistry"; Original = "Manual" }); FirewallGroups = @("Remote Desktop") }
-        ($old | ConvertTo-Json -Depth 5) | Out-File -LiteralPath $script:undoFile -Encoding utf8
-        Mock Get-ServiceState { [PSCustomObject]@{ Name = $Name; Status = "Stopped"; StartType = "Manual" } }
-        $r = Test-BastionApplyUndoReady
-        $r.Ok | Should -BeTrue
-        Test-Path -LiteralPath $script:undoFile | Should -BeFalse
-        $set = Get-TestSiblings "Bastion-LastApply.undone-*.json"
-        $set.Count | Should -Be 1
-        $r.Message | Should -Match ([regex]::Escape($set[0].Name))
-    }
-
-    It "is kept (and merged as before) when a service it lists is still off" {
-        $old = @{ Timestamp = "t"; ScriptVersion = "16.0.1"; DisabledServices = @(@{ Name = "RemoteRegistry"; Original = "Manual" }) }
-        ($old | ConvertTo-Json -Depth 5) | Out-File -LiteralPath $script:undoFile -Encoding utf8
-        Mock Get-ServiceState { [PSCustomObject]@{ Name = $Name; Status = "Stopped"; StartType = "Disabled" } }
-        $r = Test-BastionApplyUndoReady
-        $r.Ok | Should -BeTrue
-        $r.Message | Should -BeNullOrEmpty
-        Test-Path -LiteralPath $script:undoFile | Should -BeTrue
-    }
-
-    It "a 16.0.2 record is never set aside by this check" {
-        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }))
-        Mock Get-ServiceState { [PSCustomObject]@{ Name = $Name; Status = "Stopped"; StartType = "Manual" } }
-        (Test-BastionApplyUndoReady).Ok | Should -BeTrue
-        Test-Path -LiteralPath $script:undoFile | Should -BeTrue
-    }
-}
+# Records from 16.0 and 16.0.1 (no ApplyAccount): the owner is asked; see LegacyRecord.Tests.ps1.
