@@ -128,7 +128,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             }
         }
         Mock Set-NetFirewallProfile {
-            foreach ($n in @(@($Profile) + @($Name) | Where-Object { $_ })) {
+            # $Profile is also PowerShell's automatic profile path, so read the bound value (review 3).
+            foreach ($n in @(@($PSBoundParameters["Profile"]) + @($PSBoundParameters["Name"]) | Where-Object { $_ })) {
                 $p = $script:FakeProfiles[[string]$n]
                 if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
                 if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
@@ -477,7 +478,8 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Mock Set-NetFirewallProfile {
                 $u = Get-RecordNow
                 $script:AtChange["profiles"] = (@($u.FirewallProfilePriors | Where-Object { $_.DefaultInboundAction -eq "NotConfigured" }).Count -eq 3)
-                foreach ($n in @(@($Profile) + @($Name) | Where-Object { $_ })) {
+                # $Profile is also PowerShell's automatic profile path, so read the bound value (review 3).
+                foreach ($n in @(@($PSBoundParameters["Profile"]) + @($PSBoundParameters["Name"]) | Where-Object { $_ })) {
                     $p = $script:FakeProfiles[[string]$n]
                     if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
                     if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
