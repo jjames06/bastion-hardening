@@ -190,25 +190,40 @@ function Save-BastionCveUndo {
             $items = @($Batch)
         }
     }
-    # A CVE undo file that exists but cannot be read is never treated as "no record": keep a
-    # copy first, or leave it untouched and save nothing.
+    # A CVE undo file that exists but cannot be read is never treated as "no record": move it
+    # aside first, or leave it untouched and save nothing. The CVE fixes normally did this
+    # already, before anything changed (Test-BastionCveUndoReady).
     $fileState = Get-BastionJsonFileState -Path $path
     if ($fileState.State -eq "Unreadable") {
-        $copy = Backup-BastionUnreadableFile -Path $path
-        if (-not $copy) {
-            Write-Status ("Bastion's earlier CVE undo record ({0}) could not be read ({1}) and could not be copied, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $fileState.Detail) "Warn"
+        $aside = Backup-BastionUnreadableFile -Path $path
+        if (-not $aside) {
+            Write-Status ("Bastion's earlier CVE undo record ({0}) could not be read ({1}) and could not be moved aside, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $fileState.Detail) "Warn"
             return $false
         }
-        Write-Status ("Bastion's earlier CVE undo record could not be read ({0}). A copy was kept at {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $fileState.Detail, (Split-Path -Leaf $copy)) "Warn"
+        Write-Status ("Bastion's earlier CVE undo record could not be read ({0}). It was moved to {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $fileState.Detail, (Split-Path -Leaf $aside)) "Warn"
     } elseif ($fileState.State -eq "Ok") {
         $earlier = Get-BastionCveUndo
         if ($earlier -and $earlier.ItemsProtected -and $null -eq $earlier.Items) {
-            Write-Status "Bastion's earlier CVE undo record can only be read by the Windows account that ran those fixes, so it was left unchanged and CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." "Warn"
+            Write-Status ("Bastion's earlier CVE undo record {0}, so it was left unchanged and CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f (Get-BastionCveUndoBlockedText -Record $earlier)) "Warn"
             return $false
         }
         if ($earlier) { $items = @(Merge-BastionCveUndoItems -Earlier @($earlier.Items) -Later @($items)) }
     }
-    $itemsJson = ($items | ConvertTo-Json -Depth 8)
+    return (Write-BastionCveUndoPayload -Items $items)
+}
+
+function Write-BastionCveUndoPayload {
+    <#
+      Purpose:
+        Write Bastion-CveUndo.json with exactly these items, DPAPI-only, plus the Windows
+        account that can read them (ApplyAccount). No merge: callers decide the items.
+      Return:
+        $true when written; $false (with a message) when DPAPI or the write failed, in which
+        case the previous file is unchanged.
+    #>
+    param([object[]]$Items)
+    $path = Get-BastionCveUndoPath
+    $itemsJson = (@($Items | Where-Object { $_ }) | ConvertTo-Json -Depth 8)
     if ([string]::IsNullOrWhiteSpace($itemsJson)) { $itemsJson = "[]" }
     $blob = $null
     try { $blob = Protect-BastionBlob -PlainText $itemsJson } catch {}
@@ -219,13 +234,100 @@ function Save-BastionCveUndo {
     $payload = [ordered]@{
         Timestamp       = (Get-Date).ToString("o")
         ScriptVersion   = $script:Config.ScriptVersion
+        ApplyAccount    = (Get-BastionCurrentAccountName)
         ItemsProtected  = $blob
     }
-    ($payload | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $path -Encoding utf8 -Force
+    try {
+        ($payload | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $path -Encoding utf8 -Force -ErrorAction Stop
+    } catch {
+        Write-Status ("Bastion could not write its CVE undo record ({0})." -f $_.Exception.Message) "Warn"
+        return $false
+    }
     if (Get-Command Set-BastionSensitiveFileAcl -ErrorAction SilentlyContinue) {
         Set-BastionSensitiveFileAcl -Path $path
     }
     return $true
+}
+
+function Get-BastionCveUndoBlockedText {
+    <#
+      Purpose:
+        Finish the sentence "Bastion's CVE undo record ..." for a record this account cannot
+        open: names the account that can (ApplyAccount), says "is damaged" when it is this
+        account's own record, or says either may apply for records from before 16.0.2.
+    #>
+    param($Record)
+    $acct = ""
+    try { $acct = [string]$Record.ApplyAccount } catch {}
+    if ([string]::IsNullOrWhiteSpace($acct)) { return "was saved by another Windows account, or is damaged" }
+    if ($acct -ieq (Get-BastionCurrentAccountName)) { return "is damaged" }
+    return ("can only be read by the Windows account that ran those fixes ({0})" -f $acct)
+}
+
+function Test-BastionCveUndoReady {
+    <#
+      Purpose:
+        Before CVE fixes ask to continue (menu C options 2 and 3, Apply's CveChecks
+        section): make sure their undo record can be saved.
+      Behaviour:
+        Missing or readable by this account -> Ok. Unreadable -> moved aside (kept for
+        support) -> Ok with a message; not movable -> not Ok. Readable only by another
+        account (or damaged) -> not Ok. Not Ok means: change nothing.
+      Return:
+        @{ Ok = [bool]; Message = [string] or $null }.
+    #>
+    $path = Get-BastionCveUndoPath
+    $st = Get-BastionJsonFileState -Path $path
+    if ($st.State -eq "Missing") { return @{ Ok = $true; Message = $null } }
+    if ($st.State -eq "Unreadable") {
+        $aside = Backup-BastionUnreadableFile -Path $path
+        if ($aside) {
+            return @{ Ok = $true; Message = ("Bastion's earlier CVE undo record could not be read ({0}). It was moved to {1} for support. CVE undo will cover this run only; for values from before earlier runs, use System Restore." -f $st.Detail, (Split-Path -Leaf $aside)) }
+        }
+        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record ({0}) could not be read ({1}) and could not be moved aside, so Bastion could not record how to undo new fixes. Move that file out of the folder (for example to your Desktop), then try again." -f $path, $st.Detail) }
+    }
+    $u = Get-BastionCveUndo
+    if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+        $acct = ""
+        try { $acct = [string]$u.ApplyAccount } catch {}
+        $next = if ($acct -and $acct -ine (Get-BastionCurrentAccountName)) { "Sign in as $acct and revert those fixes first (Recovery, main menu 9 > 7), or move" } else { "Move" }
+        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record {0}, so Bastion could not add new fixes to it. {1} the file {2} out of the folder (for example to your Desktop) to start a new record; System Restore can still reverse the earlier fixes." -f (Get-BastionCveUndoBlockedText -Record $u), $next, $path) }
+    }
+    return @{ Ok = $true; Message = $null }
+}
+
+function Complete-BastionCveUndoRecord {
+    <#
+      Purpose:
+        After a CVE revert: retire Bastion-CveUndo.json (renamed to
+        Bastion-CveUndo.undone-<time>.json, locked down) and keep only the items that did not
+        revert, so a later batch records fresh priors (same reason as Complete-BastionUndoRecord).
+      Failure:
+        If the rename fails, the file is rewritten with only the remaining items (or none).
+      Return:
+        @{ Ok = [bool]; Retired = path or $null }.
+    #>
+    param([object[]]$RemainingItems)
+    $path = Get-BastionCveUndoPath
+    $left = @($RemainingItems | Where-Object { $_ })
+    $retired = $null
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $dest = Get-BastionRetiredRecordPath -Path $path
+            Move-Item -LiteralPath $path -Destination $dest -ErrorAction Stop
+            Set-BastionSensitiveFileAcl -Path $dest
+            $retired = $dest
+        } catch {
+            Write-Log ("Could not rename the CVE undo record after revert: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        }
+    }
+    if ($left.Count -gt 0 -or -not $retired) {
+        if (-not (Write-BastionCveUndoPayload -Items $left)) {
+            Write-Status ("Bastion could not update its CVE undo record after the revert. Before you run CVE fixes again, move the file {0} out of that folder (for example to your Desktop)." -f $path) "Failed"
+            return @{ Ok = $false; Retired = $retired }
+        }
+    }
+    return @{ Ok = $true; Retired = $retired }
 }
 
 function Get-BastionCveUndoItemKey {
@@ -287,7 +389,7 @@ function Get-BastionCveUndo {
                 $decoded = $plain | ConvertFrom-Json
                 $raw | Add-Member -NotePropertyName Items -NotePropertyValue @($decoded) -Force
             } else {
-                Write-Status "Bastion could not read the CVE undo record. Only the Windows account that ran the CVE fixes can read it (or the record is damaged)." "Warn"
+                Write-Status ("Bastion's CVE undo record {0}." -f (Get-BastionCveUndoBlockedText -Record $raw)) "Warn"
             }
         }
         return $raw
@@ -1150,22 +1252,24 @@ function Invoke-BastionCveRevertItem {
     param($Item)
     $kind = [string]$Item.Kind
     $data = $Item.Data
+    # Returns $true when the item was reverted, else $false (it then stays in the record).
     if ($kind -eq "RegDword") {
         Restore-BastionRegDword -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $data.Prior
         Write-Status ("Restored {0}\{1}" -f $data.Path, $data.Name) "Applied"
-        return
+        return $true
     }
     if ($kind -eq "RegExport") {
         $bak = [string]$data.Backup
         if ($bak -and (Test-Path -LiteralPath $bak)) {
             $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $bak) -Wait -PassThru -WindowStyle Hidden
             Write-Status ("reg import {0} exit {1}" -f $bak, $p.ExitCode) $(if ($p.ExitCode -eq 0) { "Applied" } else { "Failed" })
-        } else {
-            Write-Status "Follina backup .reg is missing; cannot restore ms-msdt." "Failed"
+            return ($p.ExitCode -eq 0)
         }
-        return
+        Write-Status "Follina backup .reg is missing; cannot restore ms-msdt." "Failed"
+        return $false
     }
     Write-Status ("Unknown undo kind {0}" -f $kind) "Warn"
+    return $false
 }
 
 function Invoke-BastionCveRevertAll {
@@ -1176,20 +1280,35 @@ function Invoke-BastionCveRevertAll {
     }
     $u = Get-BastionCveUndo
     if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
-        Write-Status "Nothing was changed: this CVE undo record can only be read by the Windows account that ran the CVE fixes. Sign in as that account and run this again, or use System Restore." "Warn"
+        $acct = ""
+        try { $acct = [string]$u.ApplyAccount } catch {}
+        $todo = if ($acct -and $acct -ine (Get-BastionCurrentAccountName)) { "Sign in as $acct and run this again, or use System Restore." } else { "Use System Restore to a point from before the CVE fixes." }
+        Write-Status ("Nothing was changed: this CVE undo record {0}. {1}" -f (Get-BastionCveUndoBlockedText -Record $u), $todo) "Warn"
         return
     }
-    if (-not $u -or -not $u.Items -or @($u.Items).Count -eq 0) {
+    if (-not $u -or -not $u.Items -or @(@($u.Items) | Where-Object { $_ }).Count -eq 0) {
         Write-Status "No Bastion CVE undo file (nothing to reverse)." "Already"
         return
     }
     Write-Host ("    Reverting {0} recorded item(s) from {1}" -f @($u.Items).Count, $u.Timestamp) -ForegroundColor Yellow
+    $failed = [System.Collections.Generic.List[object]]::new()
+    $done = 0
     foreach ($item in @($u.Items)) {
+        if ($null -eq $item) { continue }
+        $ok = $false
         try {
-            Invoke-BastionCveRevertItem -Item $item
+            $ok = [bool](Invoke-BastionCveRevertItem -Item $item)
         } catch {
             Write-Status ("Revert {0} failed: {1}" -f $item.Id, $_.Exception.Message) "Failed"
         }
+        if ($ok) { $done++ } else { [void]$failed.Add($item) }
+    }
+    # Retire the record so a later batch records fresh priors; keep only what did not revert.
+    [void](Complete-BastionCveUndoRecord -RemainingItems @($failed))
+    if ($failed.Count -eq 0) {
+        Write-Status ("CVE revert finished: reverted {0}, could not revert 0." -f $done) "Applied"
+    } else {
+        Write-Status ("CVE revert finished: reverted {0}, could not revert {1} ({2}). Those stay recorded: run this again after fixing the cause shown above, or use System Restore." -f $done, $failed.Count, ((@($failed) | ForEach-Object { [string]$_.Id }) -join ", ")) "Warn"
     }
 }
 
@@ -1204,6 +1323,13 @@ function Invoke-BastionCveRemediateBatch {
         [switch]$NoConfirm,
         [switch]$AutoOnly
     )
+    # Check the undo record before anything changes; a record Bastion cannot add to stops here.
+    $ready = Test-BastionCveUndoReady
+    if (-not $ready.Ok) {
+        Write-Status $ready.Message "Failed"
+        return
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
     $list = New-Object System.Collections.Generic.List[object]
     $n = 0
     $total = @($Entries).Count
@@ -1292,6 +1418,13 @@ function Show-CveChecksMenu {
                 }
                 Write-Host "  Create a System Restore Point (main menu 13 / R) before a batch when you can." -ForegroundColor Yellow
                 Write-Host ("  About to remediate {0} Exposed item(s)." -f $need.Count) -ForegroundColor Yellow
+                $ready = Test-BastionCveUndoReady
+                if (-not $ready.Ok) {
+                    Write-Status $ready.Message "Failed"
+                    Wait-ForKey "Press any key..."
+                    continue
+                }
+                if ($ready.Message) { Write-Status $ready.Message "Warn" }
                 if ((Read-YesNo -Prompt "  Continue with remediations (Y/N)?") -ne "Y") { continue }
                 $cat = Get-BastionCveCatalog
                 $entries = @($need | ForEach-Object { $id = $_.Id; $cat | Where-Object { $_.Id -eq $id } | Select-Object -First 1 })
@@ -1312,6 +1445,13 @@ function Show-CveChecksMenu {
                 $pick = Read-MenuChoice -Prompt "  Item (0 cancel)" -Valid $valid
                 if ($pick -eq "0") { continue }
                 $row = $last[[int]$pick - 1]
+                $ready = Test-BastionCveUndoReady
+                if (-not $ready.Ok) {
+                    Write-Status $ready.Message "Failed"
+                    Wait-ForKey "Press any key..."
+                    continue
+                }
+                if ($ready.Message) { Write-Status $ready.Message "Warn" }
                 if ((Read-YesNo -Prompt ("  Remediate {0} (Y/N)?" -f $row.Title)) -ne "Y") { continue }
                 $entry = Get-BastionCveCatalog | Where-Object { $_.Id -eq $row.Id } | Select-Object -First 1
                 Invoke-BastionCveRemediateBatch -Entries @($entry) -NoConfirm
@@ -1346,7 +1486,7 @@ function Show-CveRecoveryMenu {
         if ($uState -eq "Unreadable") {
             Write-Host "    Undo file: cannot be read (option 2 explains what to do)" -ForegroundColor Yellow
         } elseif ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
-            Write-Host "    Undo file: readable only by the Windows account that ran the fixes" -ForegroundColor Yellow
+            Write-Host ("    Undo file: {0}" -f (Get-BastionCveUndoBlockedText -Record $u)) -ForegroundColor Yellow
         } elseif ($u) {
             Write-Host ("    Undo file: {0} ({1} item(s))" -f $u.Timestamp, @($u.Items).Count) -ForegroundColor White
         } else {

@@ -448,10 +448,16 @@ function Restore-BastionDnsFromSnapshot {
       Honesty:
         Missing adapters are skipped with Warn. Classic-only restore if no DoH template.
         Settings Encrypted badge may need Settings reopened.
+
+      Return:
+        [bool] any adapter restored. With -PassThru (Undo): @{ Restored = [int];
+        Failed = @(@{ Name; Error; Row }) } so Undo can count, list and keep the failures.
     #>
-    param($Snapshot)
+    param($Snapshot, [switch]$PassThru)
+    $failedRows = [System.Collections.Generic.List[object]]::new()
     if ($null -eq $Snapshot) {
         Write-Status "No DNS snapshot available to restore" "Warn"
+        if ($PassThru) { return @{ Restored = 0; Failed = @() } }
         return $false
     }
     $list = @()
@@ -460,6 +466,7 @@ function Restore-BastionDnsFromSnapshot {
     } catch {}
     if ($list.Count -eq 0) {
         Write-Status "DNS snapshot is empty" "Warn"
+        if ($PassThru) { return @{ Restored = 0; Failed = @() } }
         return $false
     }
     $now = @(Get-BastionDnsAdapters)
@@ -509,6 +516,7 @@ function Restore-BastionDnsFromSnapshot {
             $n++
         } catch {
             Write-Status ("DNS restore failed on {0}: {1}" -f $match.Name, $_.Exception.Message) "Failed"
+            [void]$failedRows.Add(@{ Name = [string]$match.Name; Error = [string]$_.Exception.Message; Row = $row })
         }
     }
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch {}
@@ -520,6 +528,7 @@ function Restore-BastionDnsFromSnapshot {
         Write-Host "  No adapters were restored (renamed/removed since snapshot, or snapshot empty)." -ForegroundColor Yellow
     }
     Write-Log ("Restore-BastionDnsFromSnapshot restored={0}" -f $n) -NoConsole
+    if ($PassThru) { return @{ Restored = $n; Failed = @($failedRows) } }
     return ($n -gt 0)
 }
 
@@ -632,6 +641,14 @@ function Invoke-BastionDnsSectionApply {
         Write-Status "No eligible adapters found" "Warn"
         return $false
     }
+
+    # Before anything changes (and before YES): Bastion must be able to record the old DNS.
+    $ready = Test-BastionApplyUndoReady
+    if (-not $ready.Ok) {
+        Write-Host ("  {0}" -f ($ready.Message -replace '^Apply did not start\.', 'DNS Apply did not start.')) -ForegroundColor Red
+        return $false
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
 
     if (-not $SkipRestorePrompt) {
         if (-not (Confirm-RestorePointBeforeApply -ActionLabel "DNS Apply")) {

@@ -18,7 +18,7 @@
 #   knows what broke. Hubs paint live Windows status before offering changes.
 #
 # Hub map (Show-RecoveryMenu)
-#   1 Undo last Apply (partial: services, firewall groups, DNS snap, RDP prior)
+#   1 Undo last Apply (partial: services, firewall rules and profiles, DNS snap, RDP prior)
 #   2 Services (Spooler, HighRisk stack, Xbox)
 #   3 Network (remote access, LAN discovery, DNS DHCP / snapshot restore)
 #   4 Browser policies (delegates to Show-BrowserPolicyMenu)
@@ -34,24 +34,44 @@
 # -----------------------------------------------------------------------------
 # Invoke-UndoHardening
 #   Recovery hub 1. Best-effort restore from Bastion-LastApply.json only:
-#   Spooler force-on, tracked DisabledServices, the exact inbound rules in
-#   FirewallRulePriors (whole FirewallGroups for 16.0.1 and earlier files),
-#   encrypted DNS snapshot, RDP host prior when RdpHostLocked was stored.
-#   Save-UndoData merges Applies, so these are the states from before the
-#   FIRST Bastion Apply.
+#   tracked DisabledServices (Print Spooler included: its recorded start type,
+#   never forced on), the exact inbound rules in FirewallRulePriors (whole
+#   FirewallGroups for 16.0.1 and earlier files), the firewall profile settings
+#   (16.0.2+ records), encrypted DNS snapshot, RDP host prior when RdpHostLocked
+#   was stored. Save-UndoData merges Applies, so these are the states from
+#   before the FIRST Bastion Apply since the last Undo.
+#   Every item is checked: the end summary says restored N, could not restore M,
+#   and lists each failure. The record is then retired (Complete-BastionUndoRecord)
+#   keeping only what could not be restored, so a later Apply starts fresh.
+#   No record (or nothing in it): says so, asks nothing, changes nothing.
 #   Does not reinstall Appx/OneDrive or clear browser enterprise policies.
 # -----------------------------------------------------------------------------
+function Test-BastionUndoRecordHasWork {
+    <#
+    .SYNOPSIS
+      True when an undo record holds anything Invoke-UndoHardening would restore.
+    #>
+    param($UndoData)
+    if ($null -eq $UndoData) { return $false }
+    if (@($UndoData.DisabledServices | Where-Object { $_ }).Count -gt 0) { return $true }
+    if (@($UndoData.FirewallGroups | Where-Object { $_ }).Count -gt 0) { return $true }
+    if (@($UndoData.FirewallProfilePriors | Where-Object { $_ }).Count -gt 0) { return $true }
+    if (Test-BastionUndoHasDnsSnapshot -UndoData $UndoData) { return $true }
+    if ($UndoData.RdpHostLocked -and ($UndoData.RdpHostPriorProtected -or $UndoData.RdpHostPrior)) { return $true }
+    return $false
+}
+
 function Invoke-UndoHardening {
     Clear-BastionScreen
     Write-Header "UNDO LAST HARDENING"
     Write-AppliesWhen -Mode Now -Extra "Best-effort from last Apply only. System Restore (menu 13 / R) is stronger for full rollback."
     Write-Host ""
-    Write-Host "  Will try to restore (when saved):" -ForegroundColor White
+    Write-Host "  Will try to restore what Bastion recorded:" -ForegroundColor White
     Write-UxBullets -Items @(
-        "Tracked services Bastion disabled"
-        "Firewall inbound rules Bastion turned off"
-        "Prior DNS snapshot (if a DNS Apply stored one)"
-        "RDP host prior (if RdpHostLock ran)"
+        "Services Bastion disabled (Print Spooler included), to their recorded start type"
+        "Firewall inbound rules Bastion turned off, and the firewall profile defaults"
+        "Prior DNS (if Apply stored a snapshot)"
+        "Remote Desktop host settings (if RdpHostLock ran)"
     )
     Write-Host ""
     Write-Host "  Will NOT: reinstall Appx/OneDrive, or reverse every registry tweak." -ForegroundColor DarkGray
@@ -64,72 +84,142 @@ function Invoke-UndoHardening {
         Write-Host "  Nothing was changed. Undo needs that record to know your settings from before Apply." -ForegroundColor Yellow
         Write-Host "  To go back: use Windows System Restore (press Start, type rstrui, press Enter) and pick" -ForegroundColor White
         Write-Host "  a point from before your first Apply, or turn on only what you need in the Recovery hubs (main menu 9)." -ForegroundColor White
-        Write-Host "  The file was left in place for support. The next Apply keeps a copy of it and starts a new record." -ForegroundColor DarkGray
+        Write-Host "  The file was left in place for support. The next Apply moves it aside and starts a new record." -ForegroundColor DarkGray
+        Wait-ForKey
+        return
+    }
+    $undoData = $undoState.Data
+    if (-not (Test-BastionUndoRecordHasWork -UndoData $undoData)) {
+        Write-Host "  There is nothing to undo: Bastion has no record of an Apply on this PC since the last Undo." -ForegroundColor Yellow
+        Write-Host "  Nothing was changed. If something still looks wrong, use the Recovery hubs (main menu 9) or System Restore." -ForegroundColor White
         Wait-ForKey
         return
     }
     if (-not (Read-ConfirmYes -Prompt "  Type YES to attempt Undo")) { return }
-    $undoData = $undoState.Data
-    try {
-        Set-Service Spooler -StartupType Automatic -ErrorAction SilentlyContinue
-        Start-Service Spooler -ErrorAction SilentlyContinue
-    } catch {}
-    if ($undoData -and $undoData.DisabledServices) {
-        foreach ($entry in @($undoData.DisabledServices)) {
-            $name = $entry.Name
-            if (-not $name -or $name -eq "Spooler") { continue }
-            try {
-                if (Get-ServiceState $name) {
-                    $st = if ($entry.Original) { [string]$entry.Original } else { "Manual" }
-                    if ($st -eq "AutomaticDelayedStart") { $st = "Automatic" }
-                    if ($st -notin @("Automatic","Manual","Disabled")) { $st = "Manual" }
-                    Set-Service -Name $name -StartupType $st -ErrorAction SilentlyContinue
+
+    $restored = 0
+    $failed = [System.Collections.Generic.List[string]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $remaining = @{
+        Timestamp = $undoData.Timestamp
+        DisabledServices = [System.Collections.Generic.List[object]]::new()
+        FirewallGroups = [System.Collections.Generic.List[string]]::new()
+        FirewallRulePriors = [System.Collections.Generic.List[object]]::new()
+        FirewallProfilePriors = [System.Collections.Generic.List[object]]::new()
+        ApplyAccount = [string]$undoData.ApplyAccount
+    }
+
+    # Services, Print Spooler included: the recorded start type. Spooler is no longer forced on.
+    $spoolerRecorded = $false
+    foreach ($entry in @($undoData.DisabledServices)) {
+        if ($null -eq $entry) { continue }
+        $name = [string]$entry.Name
+        if (-not $name) { continue }
+        if ($name -eq "Spooler") { $spoolerRecorded = $true }
+        if (-not (Get-ServiceState $name)) {
+            Write-Log ("Undo: service {0} is not on this PC any more; skipped" -f $name) -NoConsole
+            continue
+        }
+        $st = if ($entry.Original) { [string]$entry.Original } else { "Manual" }
+        if ($st -eq "AutomaticDelayedStart") { $st = "Automatic" }
+        if ($st -notin @("Automatic","Manual","Disabled")) { $st = "Manual" }
+        try {
+            Set-Service -Name $name -StartupType $st -ErrorAction Stop
+            $restored++
+            Write-Status ("Service {0} start type restored to {1}" -f $name, $st) "Applied"
+            if ($name -eq "Spooler" -and $st -eq "Automatic") {
+                try { Start-Service -Name Spooler -ErrorAction Stop } catch {
+                    Write-Status ("Print Spooler is set to Automatic but did not start now ({0}); it starts after a restart." -f $_.Exception.Message) "Warn"
                 }
-            } catch {}
+            }
+        } catch {
+            [void]$failed.Add(("Service {0} (to {1}): {2}" -f $name, $st, $_.Exception.Message))
+            [void]$remaining.DisabledServices.Add($entry)
         }
     }
-    if ($undoData -and $undoData.FirewallGroups) {
-        # 16.0.2+: FirewallRulePriors names the exact inbound rules Bastion turned off per group,
-        # so only those are turned back on. A group without an entry comes from a 16.0.1 or
-        # earlier undo file: re-enable its inbound rules as those versions did (the file cannot
-        # say which rules were off before Apply).
-        $ruleRecords = @{}
-        foreach ($r in @($undoData.FirewallRulePriors)) {
-            if ($r -and $r.Group) {
-                $keys = @{}
-                foreach ($rule in @($r.Rules)) { $rk = Get-BastionUndoRuleKey -Rule $rule; if ($rk) { $keys[$rk] = $true } }
-                $ruleRecords[([string]$r.Group).ToLowerInvariant()] = $keys
+    if (-not $spoolerRecorded) {
+        $sp = Get-ServiceState "Spooler"
+        if ($sp -and [string]$sp.StartType -eq "Disabled") {
+            [void]$notes.Add("Print Spooler (printing) is off, and this record did not say how it was before Apply, so Undo left it as it is. To print again: Recovery (main menu 9) > 2 Services > Print Spooler.")
+        }
+    }
+
+    # Firewall rules: 16.0.2+ records name the exact inbound rules Bastion turned off per group.
+    # A group without an entry comes from a 16.0.1 or earlier file: re-enable its inbound rules
+    # as those versions did (the file cannot say which rules were off before Apply).
+    $ruleRecords = @{}
+    foreach ($r in @($undoData.FirewallRulePriors)) {
+        if ($r -and $r.Group) { $ruleRecords[([string]$r.Group).ToLowerInvariant()] = @($r.Rules | Where-Object { $_ }) }
+    }
+    foreach ($g in @($undoData.FirewallGroups)) {
+        if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
+        $gk = ([string]$g).ToLowerInvariant()
+        $inbound = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq "Inbound" })
+        $isRecorded = $ruleRecords.ContainsKey($gk)
+        $keys = @{}
+        if ($isRecorded) {
+            foreach ($rule in $ruleRecords[$gk]) { $rk = Get-BastionUndoRuleKey -Rule $rule; if ($rk) { $keys[$rk] = $rule } }
+            $inbound = @($inbound | Where-Object {
+                    $byName = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ Name = [string]$_.Name })
+                    $byDisplay = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ DisplayName = [string]$_.DisplayName })
+                    ($byName -and $keys.ContainsKey($byName)) -or ($byDisplay -and $keys.ContainsKey($byDisplay))
+                })
+        }
+        $groupFailed = [System.Collections.Generic.List[object]]::new()
+        foreach ($rule in $inbound) {
+            try {
+                Set-NetFirewallRule -InputObject $rule -Enabled True -Confirm:$false -ErrorAction Stop
+                $restored++
+            } catch {
+                $label = if ($rule.DisplayName) { [string]$rule.DisplayName } else { [string]$rule.Name }
+                [void]$failed.Add(("Firewall rule '{0}' ({1}): {2}" -f $label, $g, $_.Exception.Message))
+                [void]$groupFailed.Add([PSCustomObject]@{ Name = [string]$rule.Name; DisplayName = [string]$rule.DisplayName; Enabled = "True" })
             }
         }
-        foreach ($g in @($undoData.FirewallGroups)) {
-            try {
-                $inbound = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Direction -eq "Inbound" })
-                $gk = ([string]$g).ToLowerInvariant()
-                if ($ruleRecords.ContainsKey($gk)) {
-                    $keys = $ruleRecords[$gk]
-                    $inbound = @($inbound | Where-Object {
-                            $byName = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ Name = [string]$_.Name })
-                            $byDisplay = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ DisplayName = [string]$_.DisplayName })
-                            ($byName -and $keys.ContainsKey($byName)) -or ($byDisplay -and $keys.ContainsKey($byDisplay))
-                        })
-                }
-                foreach ($rule in $inbound) {
-                    Set-NetFirewallRule -InputObject $rule -Enabled True -Confirm:$false -ErrorAction SilentlyContinue
-                }
-            } catch {}
+        if ($groupFailed.Count -gt 0) {
+            [void]$remaining.FirewallGroups.Add([string]$g)
+            if ($isRecorded) { [void]$remaining.FirewallRulePriors.Add([PSCustomObject]@{ Group = [string]$g; Rules = @($groupFailed) }) }
         }
     }
+
+    # Firewall profiles (on, default inbound, default outbound), recorded by 16.0.2 and later.
+    $profilePriors = @($undoData.FirewallProfilePriors | Where-Object { $_ })
+    foreach ($fp in $profilePriors) {
+        try {
+            Set-NetFirewallProfile -Name ([string]$fp.Name) -Enabled ([string]$fp.Enabled) -DefaultInboundAction ([string]$fp.DefaultInboundAction) -DefaultOutboundAction ([string]$fp.DefaultOutboundAction) -ErrorAction Stop
+            $restored++
+            Write-Status ("Firewall profile {0} restored (on: {1}, inbound: {2}, outbound: {3})" -f $fp.Name, $fp.Enabled, $fp.DefaultInboundAction, $fp.DefaultOutboundAction) "Applied"
+        } catch {
+            [void]$failed.Add(("Firewall profile {0}: {1}" -f $fp.Name, $_.Exception.Message))
+            [void]$remaining.FirewallProfilePriors.Add($fp)
+        }
+    }
+    if ($profilePriors.Count -eq 0 -and @($undoData.FirewallGroups | Where-Object { $_ }).Count -gt 0) {
+        [void]$notes.Add("The Bastion version that ran Apply did not record the firewall profile settings, so Windows Firewall stays on with inbound connections blocked by default. To change that: Windows Security > Firewall and network protection.")
+    }
+
+    # DNS: the encrypted snapshot. Adapters that fail stay recorded; another account's blob stays as it is.
     if (Test-BastionUndoHasDnsSnapshot -UndoData $undoData) {
         Write-Host "  [DNS] Restoring prior DNS from encrypted snapshot..." -ForegroundColor Cyan
         $snap = Get-BastionDnsSnapshotFromUndo -UndoData $undoData
         if ($snap) {
-            [void](Restore-BastionDnsFromSnapshot -Snapshot $snap)
+            $res = Restore-BastionDnsFromSnapshot -Snapshot $snap -PassThru
+            $restored += [int]$res.Restored
+            foreach ($row in @($res.Failed)) { [void]$failed.Add(("DNS on {0}: {1}" -f $row.Name, $row.Error)) }
+            if (@($res.Failed).Count -gt 0) {
+                $left = [ordered]@{ CapturedAt = $snap.CapturedAt; Version = 2; Adapters = @($res.Failed | ForEach-Object { $_.Row }) }
+                $blob = Protect-BastionBlob -PlainText ($left | ConvertTo-Json -Depth 8 -Compress)
+                if ($blob) { $remaining.DnsSnapshotProtected = $blob }
+            }
         } else {
-            Write-Host "  [DNS] DNS was not changed: the saved DNS settings can only be read by the Windows account that ran Apply." -ForegroundColor Yellow
+            [void]$failed.Add("DNS settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network."))
+            Write-Host "  [DNS] DNS was not changed." -ForegroundColor Yellow
+            $remaining.DnsSnapshotProtected = [string]$undoData.DnsSnapshotProtected
         }
     }
-    if ($undoData -and $undoData.RdpHostLocked) {
+
+    # Remote Desktop host.
+    if ($undoData.RdpHostLocked) {
         $prior = Get-BastionRdpHostPriorFromUndo -UndoData $undoData
         if ($prior) {
             Write-Host "  [RDP host] Restoring prior system RDP / TermService state..." -ForegroundColor Cyan
@@ -142,20 +232,45 @@ function Invoke-UndoHardening {
                 $st = "Manual"
                 try { $st = [string]$prior.ServiceStartType } catch {}
                 if ($st -notin @("Automatic","Manual","Disabled")) { $st = "Manual" }
-                Set-Service -Name TermService -StartupType $st -ErrorAction SilentlyContinue
+                Set-Service -Name TermService -StartupType $st -ErrorAction Stop
                 if ($deny -eq 0 -and $st -eq "Automatic") {
-                    Start-Service -Name TermService -ErrorAction SilentlyContinue
+                    try { Start-Service -Name TermService -ErrorAction Stop } catch {
+                        Write-Status ("Remote Desktop Services is set to Automatic but did not start now ({0}); it starts after a restart." -f $_.Exception.Message) "Warn"
+                    }
                 }
                 Write-Status ("TermService start type restored to {0}" -f $st) "Applied"
+                $restored++
             } catch {
-                Write-Status ("RDP host restore failed: {0}" -f $_.Exception.Message) "Failed"
+                [void]$failed.Add(("Remote Desktop host: {0}" -f $_.Exception.Message))
+                $blob = if ($undoData.RdpHostPriorProtected) { [string]$undoData.RdpHostPriorProtected } else { Protect-BastionBlob -PlainText ($prior | ConvertTo-Json -Depth 6 -Compress) }
+                if ($blob) { $remaining.RdpHostPriorProtected = $blob }
             }
-        } else {
-            Write-Host "  [RDP host] Remote Desktop was not changed: the saved settings can only be read by the Windows account that ran Apply (or were not stored). Use Recovery > 3 Network > Remote access." -ForegroundColor Yellow
+        } elseif ($undoData.RdpHostPriorProtected) {
+            [void]$failed.Add("Remote Desktop settings: " + (Get-BastionUndoReadFailureText -UndoData $undoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access."))
+            Write-Host "  [RDP host] Remote Desktop was not changed." -ForegroundColor Yellow
+            $remaining.RdpHostPriorProtected = [string]$undoData.RdpHostPriorProtected
         }
     }
-    Write-Host "  Undo finished (partial by design). Next step if issues remain: System Restore." -ForegroundColor Green
-    Write-Host "  Prefer Recovery hubs (Services, Network, Security mitigations) over full Undo when you know what broke." -ForegroundColor DarkGray
+
+    # Retire the record so a later Apply and Undo start from the state after this Undo.
+    $done = Complete-BastionUndoRecord -Remaining $remaining
+
+    Write-Host ""
+    if ($failed.Count -eq 0) {
+        Write-Host ("  Undo finished: restored {0}, could not restore 0." -f $restored) -ForegroundColor Green
+    } else {
+        Write-Host ("  Undo finished: restored {0}, could not restore {1}:" -f $restored, $failed.Count) -ForegroundColor Yellow
+        foreach ($f in $failed) { Write-Host ("    - {0}" -f $f) -ForegroundColor Yellow }
+        Write-Host "  What to do: the items above are still recorded, so you can run Undo again after fixing the cause" -ForegroundColor White
+        Write-Host "  (for DNS or Remote Desktop saved by another account, sign in as that account). Or set them by hand" -ForegroundColor White
+        Write-Host "  in the Recovery hubs (main menu 9), or use System Restore." -ForegroundColor White
+    }
+    foreach ($n in $notes) { Write-Host ("  Note: {0}" -f $n) -ForegroundColor Cyan }
+    if ($done -and $done.Ok -eq $false) {
+        Write-Host ("  Important: move {0} out of its folder before your next Apply (see the message above)." -f $script:undoFile) -ForegroundColor Red
+    }
+    Write-Host "  Undo is partial by design (it does not reinstall apps or reverse every setting). Next step if issues remain: System Restore." -ForegroundColor DarkGray
+    Write-Log ("Undo finished: restored={0} failed={1}" -f $restored, $failed.Count) -NoConsole
     Wait-ForKey
 }
 

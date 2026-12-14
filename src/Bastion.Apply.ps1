@@ -1180,6 +1180,23 @@ function Invoke-QuickHardening {
     }
 }
 
+function Save-BastionApplyUndoProgress {
+    <#
+    .SYNOPSIS
+      Save the undo record so far, part way through Apply.
+    .DESCRIPTION
+      WHY: If Apply stops part way (crash, power, closed window), Undo still knows what the
+            finished sections changed. Save-UndoData merges (earlier priors win), so saving
+            the same Apply again only adds. It changes the hashtable it gets (it encrypts and
+            removes DnsSnapshot and RdpHostPrior), so it gets a copy.
+    #>
+    param([Parameter(Mandatory)][hashtable]$Track, $Services)
+    $copy = @{}
+    foreach ($k in @($Track.Keys)) { $copy[$k] = $Track[$k] }
+    $copy["DisabledServices"] = @($Services)
+    Save-UndoData $copy
+}
+
 function Invoke-ApplyHardening {
     <#
       Purpose:
@@ -1200,8 +1217,10 @@ function Invoke-ApplyHardening {
         - Browser policy files; winget installs; Bastion undo + config files
 
       Undo implications:
-        Save-UndoData records DisabledServices, FirewallGroups, DnsSnapshot (DPAPI),
-        RdpHostPrior, ProgramsInstalledList, browser modes, sections run.
+        Save-UndoData records DisabledServices, FirewallGroups and rules, FirewallProfilePriors,
+        DnsSnapshot (DPAPI), RdpHostPrior, ProgramsInstalledList, browser modes, sections run.
+        The record is checked before YES (Test-BastionApplyUndoReady) and saved after each
+        section that records something, so a crash part way keeps what was already done.
         Recovery hubs reverse many items; BloatApps/OneDrive/LSA are harder or reboot-bound.
         System Restore point (if created) is the broadest OS rollback.
 
@@ -1256,6 +1275,26 @@ function Invoke-ApplyHardening {
         return
     }
 
+    # Before anything changes (and before YES): Bastion must be able to record how to undo it.
+    $ready = Test-BastionApplyUndoReady
+    if (-not $ready.Ok) {
+        Write-Host ("  {0}" -f $ready.Message) -ForegroundColor Red
+        Write-Log $ready.Message -Level Warning -NoConsole
+        Wait-ForKey
+        return
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
+    if ($script:Sections["CveChecks"]) {
+        $cveReady = Test-BastionCveUndoReady
+        if (-not $cveReady.Ok) {
+            Write-Host ("  {0}" -f ($cveReady.Message -replace '^The CVE fixes did not start\.', 'Apply did not start (the Known CVE checks section is on).')) -ForegroundColor Red
+            Write-Host "  Or turn off the Known CVE checks section (main menu 4) and run Apply again." -ForegroundColor White
+            Wait-ForKey
+            return
+        }
+        if ($cveReady.Message) { Write-Status $cveReady.Message "Warn" }
+    }
+
     Show-ApplyPreview
 
     if (-not $SkipRestorePrompt) {
@@ -1278,6 +1317,17 @@ function Invoke-ApplyHardening {
     # Undo: FirewallGroups list for Recovery Network re-open. Does not change OS RDP host alone.
     if ($script:Sections["Firewall"]) {
         Write-Host "  [Firewall]" -ForegroundColor Cyan
+        # Record the profile settings first, so Undo can put them back.
+        try {
+            $undoTrack.FirewallProfilePriors = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object {
+                    [PSCustomObject]@{
+                        Name = [string]$_.Name; Enabled = [string]$_.Enabled
+                        DefaultInboundAction = [string]$_.DefaultInboundAction; DefaultOutboundAction = [string]$_.DefaultOutboundAction
+                    }
+                })
+        } catch {
+            Write-Status ("Could not read the firewall profile settings ({0}); Undo will not be able to put them back. Windows Security > Firewall can change them later." -f $_.Exception.Message) "Warn"
+        }
         try {
             Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
                 -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
@@ -1319,6 +1369,7 @@ function Invoke-ApplyHardening {
                 Write-Status ("Firewall group '{0}' error: {1}" -f $g, $_.Exception.Message) "Warn"
             }
         }
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
     }
 
     if ($script:Sections["HighRiskServices"]) {
@@ -1327,6 +1378,7 @@ function Invoke-ApplyHardening {
             $entry = Disable-BastionService -Name $s
             if ($entry) { [void]$disabledServices.Add($entry) }
         }
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
     }
 
     if ($script:Sections["SMBv1"]) {
@@ -1355,6 +1407,7 @@ function Invoke-ApplyHardening {
             $entry = Disable-BastionService -Name $s
             if ($entry) { [void]$disabledServices.Add($entry) }
         }
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
         # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
         [void](Disable-BastionGameDvrOverlay)
     }
@@ -1467,6 +1520,7 @@ function Invoke-ApplyHardening {
             Write-Host "  DNS/DoH were applied during this run. Re-open Settings if the Encrypted badge was already on screen." -ForegroundColor DarkGray
             Write-Host "  Bastion DPAPI snapshot encryption is separate (undo file on disk)." -ForegroundColor DarkGray
         }
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
     }
 
     if ($script:Sections["RdpHostLock"]) {
@@ -1497,6 +1551,7 @@ function Invoke-ApplyHardening {
         } catch {
             Write-Status ("RdpHostLock failed: {0}" -f $_.Exception.Message) "Failed"
         }
+        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
     }
 
     if ($script:Sections["LanHygiene"]) {
