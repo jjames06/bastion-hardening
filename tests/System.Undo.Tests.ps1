@@ -244,7 +244,11 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
     }
 
     It "never falls back to plaintext when DPAPI fails (previous file left unchanged)" {
+        # Own starting record: the revert test above retires the file (review B1), so do not rely on test order.
+        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "BASE"; Kind = "RegDword"; Data = @{ Path = $script:WdKey; Name = "UseLogonCredential"; Prior = 1 } })
+        Test-Path -LiteralPath $script:cveUndoFile | Should -BeTrue
         $before = Get-Content -LiteralPath $script:cveUndoFile -Raw
+        $before | Should -Not -BeNullOrEmpty
         Mock Protect-BastionBlob { $null }
         Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "X"; Kind = "RegDword"; Data = @{ Path = "HKLM:\PLAINTEXT-MARKER"; Name = "n"; Prior = 5 } })
         $after = Get-Content -LiteralPath $script:cveUndoFile -Raw
