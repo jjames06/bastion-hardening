@@ -128,12 +128,14 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             }
         }
         Mock Set-NetFirewallProfile {
-            # $Profile is also PowerShell's automatic profile path, so read the bound value (review 3).
-            foreach ($n in @(@($PSBoundParameters["Profile"]) + @($PSBoundParameters["Name"]) | Where-Object { $_ })) {
+            # Pester passes the bound parameters as $PesterBoundParameters ($PSBoundParameters is not
+            # them in a mock body), and -Profile binds to -Name (review 3: before this, the fake never
+            # changed, so Apply's and Undo's profile changes were not really checked).
+            foreach ($n in @(@($PesterBoundParameters["Name"]) + @($PesterBoundParameters["Profile"]) | Where-Object { $_ })) {
                 $p = $script:FakeProfiles[[string]$n]
-                if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
-                if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
-                if ($PSBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
+                if ($PesterBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
+                if ($PesterBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
+                if ($PesterBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
             }
         }
         Mock Write-Host { [void]$script:Shown.Add([string]$Object) }
@@ -478,12 +480,14 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             Mock Set-NetFirewallProfile {
                 $u = Get-RecordNow
                 $script:AtChange["profiles"] = (@($u.FirewallProfilePriors | Where-Object { $_.DefaultInboundAction -eq "NotConfigured" }).Count -eq 3)
-                # $Profile is also PowerShell's automatic profile path, so read the bound value (review 3).
-                foreach ($n in @(@($PSBoundParameters["Profile"]) + @($PSBoundParameters["Name"]) | Where-Object { $_ })) {
+                # Pester passes the bound parameters as $PesterBoundParameters ($PSBoundParameters is not
+                # them in a mock body), and -Profile binds to -Name (review 3: before this, the fake never
+                # changed, so Apply's and Undo's profile changes were not really checked).
+                foreach ($n in @(@($PesterBoundParameters["Name"]) + @($PesterBoundParameters["Profile"]) | Where-Object { $_ })) {
                     $p = $script:FakeProfiles[[string]$n]
-                    if ($PSBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
-                    if ($PSBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
-                    if ($PSBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
+                    if ($PesterBoundParameters.ContainsKey("Enabled")) { $p.Enabled = [string]$Enabled }
+                    if ($PesterBoundParameters.ContainsKey("DefaultInboundAction")) { $p.DefaultInboundAction = [string]$DefaultInboundAction }
+                    if ($PesterBoundParameters.ContainsKey("DefaultOutboundAction")) { $p.DefaultOutboundAction = [string]$DefaultOutboundAction }
                 }
             }
             Mock Set-NetFirewallRule {
