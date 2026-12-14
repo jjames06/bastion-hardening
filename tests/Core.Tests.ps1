@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Core.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Pure tests for Bastion.Core.ps1: https link validation and the validated input helpers
 #       (Read-MenuChoice, Read-YesNo, Read-ConfirmYes).
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).

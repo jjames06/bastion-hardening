@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Cve.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default.
 # Called by: Menu C, Recovery hub 7, optional Apply CveChecks.
 # Calls: Defender update health from Harden. Windows Update scan start. Registry compensating controls.
@@ -163,9 +163,18 @@ function Save-BastionCveUndo {
         Persist reversible CVE registry/protocol priors. DPAPI-wrap Items like
         LastApply DNS/RDP. Never write plaintext Items if Protect fails.
 
+      Accumulates (16.0.2): items already in the file win over this batch. A later
+        batch over a value Bastion already changed reads Bastion's own value as
+        "prior"; 16.0.1 and earlier then replaced the real prior with it. Reads
+        16.0 plaintext Items and 16.0.1 ItemsProtected; always writes DPAPI only.
+
       Side effects:
         Overwrites Bastion-CveUndo.json only when a blob is produced. On wrap
-        failure, leaves the previous file unchanged (same honesty as Save-UndoData).
+        failure, or when an existing file cannot be decrypted by this Windows user,
+        leaves the previous file unchanged (no plaintext fallback, nothing lost).
+
+      Return:
+        $true when the undo file was written, else $false.
     #>
     param($Batch)
     $path = Get-BastionCveUndoPath
@@ -181,13 +190,21 @@ function Save-BastionCveUndo {
             $items = @($Batch)
         }
     }
+    if (Test-Path -LiteralPath $path) {
+        $earlier = Get-BastionCveUndo
+        if ($earlier -and $earlier.ItemsProtected -and $null -eq $earlier.Items) {
+            Write-Status "Earlier CVE undo cannot be decrypted by this Windows user; left unchanged, this batch's priors were not added. System Restore still works." "Warn"
+            return $false
+        }
+        if ($earlier) { $items = @(Merge-BastionCveUndoItems -Earlier @($earlier.Items) -Later @($items)) }
+    }
     $itemsJson = ($items | ConvertTo-Json -Depth 8)
     if ([string]::IsNullOrWhiteSpace($itemsJson)) { $itemsJson = "[]" }
     $blob = $null
     try { $blob = Protect-BastionBlob -PlainText $itemsJson } catch {}
     if (-not $blob) {
         Write-Status "DPAPI wrap for CVE undo failed; leaving previous file unchanged (no plaintext fallback)." "Warn"
-        return
+        return $false
     }
     $payload = [ordered]@{
         Timestamp       = (Get-Date).ToString("o")
@@ -198,6 +215,47 @@ function Save-BastionCveUndo {
     if (Get-Command Set-BastionSensitiveFileAcl -ErrorAction SilentlyContinue) {
         Set-BastionSensitiveFileAcl -Path $path
     }
+    return $true
+}
+
+function Get-BastionCveUndoItemKey {
+    <#
+      Purpose:
+        Identify the Windows setting an undo item restores, so two batches that change
+        the same value are recognised (case-insensitive).
+      Return:
+        RegDword: Kind|Path|Name. RegExport: Kind|Key. Other kinds: Kind|Id.
+    #>
+    param($Item)
+    $kind = [string]$Item.Kind
+    $data = $Item.Data
+    if ($kind -eq "RegDword") {
+        return ("{0}|{1}|{2}" -f $kind, ([string]$data.Path), ([string]$data.Name)).ToLowerInvariant()
+    }
+    if ($kind -eq "RegExport") {
+        return ("{0}|{1}" -f $kind, ([string]$data.Key)).ToLowerInvariant()
+    }
+    return ("{0}|{1}" -f $kind, ([string]$Item.Id)).ToLowerInvariant()
+}
+
+function Merge-BastionCveUndoItems {
+    <#
+      Purpose:
+        Union of CVE undo items. The EARLIER item for a setting always wins, so the
+        recorded prior is the value from before Bastion first changed it, never
+        Bastion's own value read back by a later batch.
+    #>
+    param([object[]]$Earlier, [object[]]$Later)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($item in @(@($Earlier) + @($Later))) {
+        if ($null -eq $item) { continue }
+        $k = Get-BastionCveUndoItemKey -Item $item
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        [void]$out.Add($item)
+    }
+    return @($out)
 }
 
 function Get-BastionCveUndo {
@@ -1144,8 +1202,11 @@ function Invoke-BastionCveRemediateBatch {
         }
     }
     if ($list.Count -gt 0) {
-        Save-BastionCveUndo -Batch $list.ToArray()
-        Write-Status ("CVE undo saved ({0} item(s)). Recovery > 7 can reverse Bastion registry/protocol changes." -f $list.Count) "Info"
+        if (Save-BastionCveUndo -Batch $list.ToArray()) {
+            Write-Status ("CVE undo saved ({0} item(s) this run). Recovery > 7 can reverse Bastion registry/protocol changes." -f $list.Count) "Info"
+        } else {
+            Write-Status "CVE undo was NOT updated for this run. Use System Restore to reverse these changes if needed." "Warn"
+        }
     }
 }
 

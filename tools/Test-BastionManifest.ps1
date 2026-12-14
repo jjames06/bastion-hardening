@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools/Test-BastionManifest.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Developer/CI check that src\MANIFEST.sha256 matches the files in a src folder.
 # Called by: .github/workflows/ci.yml (checkout and git-archive copies); developers before a PR.
 # Calls: Get-FileHash only. Read-only; changes nothing.

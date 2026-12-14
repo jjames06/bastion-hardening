@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Dns.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Preferred DNS provider catalog, per-interface DoH (DohFlags=17 + template), apply/restore of DNS. Snapshot is DPAPI-protected in undo.
 # Called by: DNS menu, Apply DNS section, Recovery restore prior DNS.
 # Calls: Config Protect-BastionBlob. Windows DNS client APIs / registry.

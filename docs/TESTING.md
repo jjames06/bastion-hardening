@@ -29,8 +29,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 
 | Tests | Tag | Your PC | CI (GitHub Actions) |
 |-------|-----|---------|---------------------|
-| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config` | none (pure) | Yes | Yes, on 5.1 and 7 |
-| `System.DryRun`, `System.Apply`, `System.Undo` | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
+| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo` | none (pure) | Yes | Yes, on 5.1 and 7 |
+| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge` | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
 
 Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
 
@@ -55,6 +55,9 @@ A test that expects a write re-mocks that one command as a recorder (for example
 - **Apply gate:** with no restore point, Apply stops unless the user types YES; cancelling, a failed restore-point create, or restore points that cannot be checked all stop it too. With YES (or after a restore point is created) it proceeds and writes undo data.
 - **Undo round trip:** the real Apply records services, firewall groups, the DNS snapshot and the RDP host prior; the DNS and RDP values are DPAPI-protected (no plaintext on disk); the real Recovery Undo hands the **prior** values back to `Set-Service`, `Set-NetFirewallRule`, `Set-DnsClientServerAddress` and `Set-ItemProperty`.
 - **CVE undo:** `Bastion-CveUndo.json` holds only `ItemsProtected` (DPAPI), revert restores prior registry values and removes values that were absent, and a DPAPI failure never falls back to plaintext.
+- **Repeated Apply (16.0.2):** Apply twice (the second time with everything already hardened and another DNS provider), then Undo: services, each firewall rule, DNS and the RDP host are back to their state from before the FIRST Apply, and a rule that was off before stays off. Undo from a 16.0.1 undo file still works (whole-group firewall restore, as 16.0.1 did). CVE fixes run twice then reverted give back the original values.
+
+The pure `Undo` tests cover the same merge rules on the undo files directly, plus the 16.0 and 16.0.1 file formats in `tests/fixtures` (their DPAPI blobs are placeholders, wrapped for the current Windows user when the test runs).
 
 ## CI
 

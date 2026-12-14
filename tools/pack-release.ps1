@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # CODEMAP FILE: tools/pack-release.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Build dist/bastion-hardening-v<Version>.zip with src, bat, licence, docs/wiki, CHANGELOG. Verify the staged MANIFEST.
 # Called by: Operator for GitHub release assets.
 # Calls: New-BastionSourceManifest, System.IO.Compression (forward-slash entry names per ZIP APPNOTE 4.4.17).
@@ -14,7 +14,7 @@
 .DESCRIPTION
   Layout inside the zip:
 
-    bastion-hardening-v16.0.1/
+    bastion-hardening-v16.0.2/
       Bastion-Hardening.bat
       Bastion-Hardening.ps1
       tools-elevate-self.ps1
@@ -30,7 +30,7 @@
   together (not loose files at the extract root).
 
 .PARAMETER Version
-  Version label without leading v (e.g. 16.0.1). Default: BASTION_RELEASE_VERSION env, else
+  Version label without leading v (e.g. 16.0.2). Default: BASTION_RELEASE_VERSION env, else
   ScriptVersion read from src/Bastion.Init.ps1 (so the zip name can never drift from the program).
 
 .PARAMETER OutputDir

@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Apply.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check.
 # Called by: Menus 7/8/Quick. Pack smoke does not Apply.
 # Calls: Services, Dns, Harden, Programs, Browsers. Save-UndoData after Apply.
@@ -1226,6 +1226,7 @@ function Invoke-ApplyHardening {
         SectionsRun = @()
         DisabledServices = @()
         FirewallGroups = @()
+        FirewallRulePriors = @()
         ProgramsInstalledList = @()
         BrowserPolicyMode = $script:BrowserPolicyMode
         BrowserPolicyModes = [ordered]@{}
@@ -1295,15 +1296,24 @@ function Invoke-ApplyHardening {
                 if ($rules.Count -eq 0) {
                     Write-Status ("Already off / no enabled inbound rules: {0}" -f $g) "Already"
                 } else {
+                    # Undo restores exactly these rules (each was enabled before), so a rule in
+                    # the group that was already off stays off after Undo.
+                    $turnedOff = [System.Collections.Generic.List[object]]::new()
                     foreach ($rule in $rules) {
                         try {
                             Set-NetFirewallRule -InputObject $rule -Enabled False -Confirm:$false -ErrorAction Stop
+                            [void]$turnedOff.Add([PSCustomObject]@{
+                                    Name        = [string]$rule.Name
+                                    DisplayName = [string]$rule.DisplayName
+                                    Enabled     = "True"
+                                })
                         } catch {
                             Write-Status ("Rule fail in {0} : {1}" -f $g, $rule.DisplayName) "Warn"
                         }
                     }
                     Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $rules.Count, $g) "Applied"
                     $undoTrack.FirewallGroups += $g
+                    $undoTrack.FirewallRulePriors += [PSCustomObject]@{ Group = $g; Rules = @($turnedOff) }
                 }
             } catch {
                 Write-Status ("Firewall group '{0}' error: {1}" -f $g, $_.Exception.Message) "Warn"

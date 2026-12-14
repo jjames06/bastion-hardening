@@ -1,6 +1,6 @@
 # Bastion code map
 
-Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0.1** (see CHANGELOG.md).
+Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0.2** (see CHANGELOG.md).
 
 Not Rampart (hostname checker, [jjames06/Rampart](https://github.com/jjames06/Rampart)) and not the practice website. This program never points at a URL.
 
@@ -49,7 +49,7 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `Bastion-Hardening.ps1` | Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load). |
 | `src/Bastion.Apply.ps1` | ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check. |
 | `src/Bastion.Browsers.ps1` | Per-browser policy modes and optional ECH locks. Writes on confirm (NOW), not only at Apply. |
-| `src/Bastion.Config.ps1` | Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo). |
+| `src/Bastion.Config.ps1` | Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo). Save-UndoData merges with the existing undo file: earlier priors always win. |
 | `src/Bastion.Core.ps1` | Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module. |
 | `src/Bastion.Cve.ps1` | Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default. |
 | `src/Bastion.Dns.ps1` | Preferred DNS provider catalog, per-interface DoH (DohFlags=17 + template), apply/restore of DNS. Snapshot is DPAPI-protected in undo. |
@@ -58,7 +58,7 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `src/Bastion.Menus.ps1` | Interactive UI. Most menus save preferences only. Windows changes when Apply (8) or the documented NOW paths run (browsers, uninstall, DNS A, Recovery). |
 | `src/Bastion.Network.ps1` | Optional workstation LAN hygiene (outbound leak-ish settings). Recovery fingerprints the live gateway; it does not assume a Bell GigaHub. |
 | `src/Bastion.Programs.ps1` | Catalog-only winget installs (no free-typed package IDs) and uninstall-on-confirm. |
-| `src/Bastion.Recovery.ps1` | Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies. |
+| `src/Bastion.Recovery.ps1` | Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies. Firewall Undo turns back on only the rules in FirewallRulePriors (whole group for 16.0.1 and earlier files). |
 | `src/Bastion.Services.ps1` | High-risk and Xbox service lists, firewall groups, scheduled-task paths. Disable/restore with undo. |
 | `tools-elevate-self.ps1` | Relaunch the current script elevated via UAC (used if someone starts the .ps1 directly). |
 | `tools-run-bootstrap.ps1` | Unblock-File on the extracted tree (Mark of the Web) then launch Bastion-Hardening.ps1 with Process Bypass. |
@@ -81,6 +81,9 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `tests/System.DryRun.Tests.ps1` | System (CI only). Dry Run makes zero system-changing calls and prints its report. |
 | `tests/System.Apply.Tests.ps1` | System (CI only). Apply refuses without a restore point unless YES is typed. |
 | `tests/System.Undo.Tests.ps1` | System (CI only). Apply undo records (services, firewall, DNS, RDP) restored by Recovery Undo; CVE undo DPAPI-only. |
+| `tests/Undo.Tests.ps1` | Pure. Save-UndoData and Save-BastionCveUndo merge: earlier priors (services, firewall rules, DNS per adapter, RDP host, CVE values) always win; 16.0 and 16.0.1 undo files still load and merge; secrets DPAPI-only. |
+| `tests/System.UndoMerge.Tests.ps1` | System (CI only). Apply twice then Undo returns a fake PC to its state from before the first Apply (firewall rule by rule); Undo from a 16.0.1 file; CVE fixes twice then revert; revert from 16.0 and 16.0.1 CVE files. |
+| `tests/fixtures/*.json` | Undo files in the exact 16.0 / 16.0.1 formats (Bastion-LastApply.json, Bastion-CveUndo.json). DPAPI blobs are placeholders, wrapped for the current user at test time. No CODEMAP header (JSON has no comments). |
 | `docs/TESTING.md` | How to run tests safely, what is CI-only and why, how the safety net works. |
 | `.gitattributes` | Pins CRLF for scripts and src\ so every way of getting the source matches the MANIFEST. Do not remove. |
 | `CHANGELOG.md` | Customer-facing list of what changed in each published version. Ships in the zip. |

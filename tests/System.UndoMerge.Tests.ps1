@@ -249,11 +249,11 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         }
         Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
         Mock Get-ItemProperty {
-            $k = "{0}|{1}" -f $LiteralPath, $Name
-            if ($script:FakeReg.ContainsKey($k)) { [PSCustomObject]@{ $Name = $script:FakeReg[$k] } } else { $null }
+            $k = "{0}|{1}" -f [string]@($LiteralPath)[0], [string]$Name
+            if ($script:FakeReg.ContainsKey($k)) { [PSCustomObject]@{ ([string]@($Name)[0]) = $script:FakeReg[$k] } } else { $null }
         } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
-        Mock New-ItemProperty { $script:FakeReg[("{0}|{1}" -f $LiteralPath, $Name)] = [int]$Value } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
-        Mock Remove-ItemProperty { [void]$script:FakeReg.Remove(("{0}|{1}" -f $LiteralPath, $Name)) } -ParameterFilter { $LiteralPath -eq $script:PpKey -or $LiteralPath -eq $script:WdKey }
+        Mock New-ItemProperty { $script:FakeReg[("{0}|{1}" -f [string]@($LiteralPath)[0], [string]$Name)] = [int]$Value } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
+        Mock Remove-ItemProperty { [void]$script:FakeReg.Remove(("{0}|{1}" -f [string]@($LiteralPath)[0], [string]$Name)) } -ParameterFilter { $LiteralPath -eq $script:PpKey -or $LiteralPath -eq $script:WdKey }
         $script:Entries = @(Get-BastionCveCatalog | Where-Object { $_.Id -in @("WDIGEST", "PRINTNIGHTMARE") })
         $script:CveExpected = @("Write-EventLog", "New-EventLog", "New-ItemProperty", "Remove-ItemProperty")
     }

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.Undo.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). Undo round trips: the real Apply writes Bastion-LastApply.json for
 #       services, firewall groups, DNS and the RDP host; the real Recovery Undo reads it back and
 #       hands the PRIOR values to the right commands. CVE undo is DPAPI-wrapped (no plaintext).

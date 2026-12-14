@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Config.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo).
 # Called by: Load order 3. Apply/Recovery/Menus persist through here.
 # Calls: Windows DPAPI CurrentUser.
@@ -489,6 +489,9 @@ function Set-BastionSensitiveFileAcl {
     }
 }
 
+# Data folder whose skipped directory ACL was already logged this session (see below).
+$script:BastionDirAclSkipNoted = $null
+
 function Set-BastionSensitiveDirectoryAcl {
     <#
     .SYNOPSIS
@@ -509,7 +512,11 @@ function Set-BastionSensitiveDirectoryAcl {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return }
     $leaf = Split-Path -Leaf $Path
     if ($leaf -ne "Bastion") {
-        Write-Log ("Skipping directory ACL (not a Bastion-owned folder): {0}" -f $Path) -NoConsole
+        # Runs on every log line (via Ensure-BastionPaths), so note the skip once per folder per session.
+        if ($script:BastionDirAclSkipNoted -ne $Path) {
+            $script:BastionDirAclSkipNoted = $Path
+            Write-Log ("Skipping directory ACL (not a Bastion-owned folder): {0}" -f $Path) -NoConsole
+        }
         return
     }
     try {
@@ -725,18 +732,184 @@ function Load-BastionConfig {
     }
 }
 
+function Get-BastionUndoRuleKey {
+    <#
+    .SYNOPSIS
+      Stable key for one recorded firewall rule: its unique Name, else its DisplayName.
+    .RETURN
+      Lower-case [string], or $null when the rule has neither.
+    #>
+    param($Rule)
+    if ($null -eq $Rule) { return $null }
+    $n = ""
+    try { $n = [string]$Rule.Name } catch {}
+    if (-not [string]::IsNullOrWhiteSpace($n)) { return ("name:" + $n.ToLowerInvariant()) }
+    $d = ""
+    try { $d = [string]$Rule.DisplayName } catch {}
+    if (-not [string]::IsNullOrWhiteSpace($d)) { return ("display:" + $d.ToLowerInvariant()) }
+    return $null
+}
+
+function Merge-BastionUndoServiceList {
+    <#
+    .SYNOPSIS
+      Union of recorded service priors. The EARLIER record of a service always wins.
+    .DESCRIPTION
+      WHY: A second Apply finds services Bastion already disabled and records nothing
+            for them (16.0.1 and earlier then dropped them from undo). Undo must give
+            back the start type from before the first Bastion Apply.
+      RETURN: [object[]] of @{ Name; Original }, earlier entries first.
+    #>
+    param($Earlier, $Later)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($e in @(@($Earlier) + @($Later))) {
+        if ($null -eq $e) { continue }
+        $name = ""
+        try { $name = [string]$e.Name } catch {}
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        $k = $name.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $orig = $null
+        try { $orig = $e.Original } catch {}
+        [void]$out.Add([PSCustomObject]@{ Name = $name; Original = $orig })
+    }
+    return @($out)
+}
+
+function Merge-BastionUndoFirewallRecord {
+    <#
+    .SYNOPSIS
+      Merge firewall undo: group list plus the exact inbound rules Bastion turned off.
+    .DESCRIPTION
+      WHAT: FirewallGroups is the union (earlier order first). FirewallRulePriors holds,
+            per group, the rules Bastion disabled (each was enabled before). A group
+            recorded by 16.0.1 or earlier has no per-rule entry: it stays that way, and
+            Undo re-enables that whole group's inbound rules as 16.0.1 did, because the
+            file cannot say which rules were off before.
+      WHY: Earlier priors win. A later Apply that finds the rules already off must not
+            wipe the record, and a rule that was off before the first Apply is never
+            recorded, so Undo leaves it off.
+      RETURN: Hashtable @{ FirewallGroups = [string[]]; FirewallRulePriors = [object[]] }.
+    #>
+    param($Existing, [hashtable]$Data)
+    $groups = [System.Collections.Generic.List[string]]::new()
+    $seen = @{}
+    $records = @{}
+    $legacy = @{}
+
+    $earlierRecords = @{}
+    if ($Existing) {
+        foreach ($r in @($Existing.FirewallRulePriors)) {
+            if ($r -and $r.Group) { $earlierRecords[([string]$r.Group).ToLowerInvariant()] = @($r.Rules) }
+        }
+        foreach ($g in @($Existing.FirewallGroups)) {
+            if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
+            $k = ([string]$g).ToLowerInvariant()
+            if ($seen.ContainsKey($k)) { continue }
+            $seen[$k] = $true
+            [void]$groups.Add([string]$g)
+            if ($earlierRecords.ContainsKey($k)) {
+                $records[$k] = [System.Collections.Generic.List[object]]::new()
+                foreach ($rule in $earlierRecords[$k]) { if ($rule) { [void]$records[$k].Add($rule) } }
+            } else {
+                $legacy[$k] = $true
+            }
+        }
+    }
+
+    $laterHasRecords = $Data.ContainsKey("FirewallRulePriors")
+    $laterRecords = @{}
+    if ($laterHasRecords) {
+        foreach ($r in @($Data["FirewallRulePriors"])) {
+            if ($r -and $r.Group) { $laterRecords[([string]$r.Group).ToLowerInvariant()] = @($r.Rules) }
+        }
+    }
+    foreach ($g in @($Data["FirewallGroups"])) {
+        if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
+        $k = ([string]$g).ToLowerInvariant()
+        if (-not $seen.ContainsKey($k)) {
+            $seen[$k] = $true
+            [void]$groups.Add([string]$g)
+            if ($laterHasRecords) { $records[$k] = [System.Collections.Generic.List[object]]::new() } else { $legacy[$k] = $true }
+        }
+        if ($legacy.ContainsKey($k) -or -not $records.ContainsKey($k)) { continue }
+        $have = @{}
+        foreach ($rule in $records[$k]) { $rk = Get-BastionUndoRuleKey -Rule $rule; if ($rk) { $have[$rk] = $true } }
+        if ($laterRecords.ContainsKey($k)) {
+            foreach ($rule in $laterRecords[$k]) {
+                $rk = Get-BastionUndoRuleKey -Rule $rule
+                if (-not $rk -or $have.ContainsKey($rk)) { continue }
+                $have[$rk] = $true
+                [void]$records[$k].Add($rule)
+            }
+        }
+    }
+
+    $priors = [System.Collections.Generic.List[object]]::new()
+    foreach ($g in $groups) {
+        $k = $g.ToLowerInvariant()
+        if ($records.ContainsKey($k)) {
+            [void]$priors.Add([PSCustomObject]@{ Group = $g; Rules = @($records[$k]) })
+        }
+    }
+    return @{ FirewallGroups = @($groups); FirewallRulePriors = @($priors) }
+}
+
+function Merge-BastionDnsSnapshot {
+    <#
+    .SYNOPSIS
+      Merge two DNS snapshots. Each adapter keeps its EARLIEST captured servers.
+    .DESCRIPTION
+      WHY: A second Apply with another provider captured Bastion's own DNS as the
+            "prior" and replaced the real one (16.0.1 and earlier). Adapters first seen
+            later (for example a new network card) are added.
+      KEY: InterfaceGuid when present, else adapter Name (case-insensitive).
+      RETURN: Ordered snapshot (Version 2) with the earlier CapturedAt.
+    #>
+    param($Earlier, $Later)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($snap in @($Earlier, $Later)) {
+        if ($null -eq $snap) { continue }
+        foreach ($row in @($snap.Adapters)) {
+            if ($null -eq $row) { continue }
+            $guid = ""
+            $name = ""
+            try { $guid = [string]$row.InterfaceGuid } catch {}
+            try { $name = [string]$row.Name } catch {}
+            $k = if ($guid) { "guid:" + $guid.ToLowerInvariant() } else { "name:" + $name.ToLowerInvariant() }
+            if ($seen.ContainsKey($k)) { continue }
+            $seen[$k] = $true
+            [void]$rows.Add($row)
+        }
+    }
+    $captured = $null
+    try { if ($Earlier) { $captured = $Earlier.CapturedAt } } catch {}
+    if (-not $captured) { try { $captured = $Later.CapturedAt } catch {} }
+    return [ordered]@{ CapturedAt = $captured; Version = 2; Adapters = @($rows) }
+}
+
 function Save-UndoData($Data) {
     <#
     .SYNOPSIS
       Write Bastion-LastApply.json after a real Apply, with DPAPI for secrets.
     .DESCRIPTION
-      WHAT: Expects a hashtable. Converts DnsSnapshot and RdpHostPrior to protected
-            blobs, removes plaintext keys, preserves prior blobs when this Apply did
-            not re-capture them, then JSON Out-File + sensitive ACL.
-      WHY: Later Applies that skip DNS/RDP must not wipe the only recovery secrets.
+      WHAT: Expects a hashtable. MERGES with the existing undo file: services,
+            firewall groups and rules, the DNS snapshot (per adapter) and the RDP host
+            prior from an earlier Apply always win over this Apply's captures, which
+            only add what is new. Converts DnsSnapshot and RdpHostPrior to protected
+            blobs, removes plaintext keys, then JSON Out-File + sensitive ACL.
+      WHY: Undo must restore the state from BEFORE the first Bastion Apply. 16.0.1 and
+            earlier overwrote services, firewall groups, the RDP prior (with the
+            hardened state) and the DNS snapshot on every Apply.
+      COMPAT: Reads files from 16.0 and 16.0.1 (no FirewallRulePriors; those groups stay
+            whole-group records) and legacy plaintext RdpHostPrior (re-saved as DPAPI).
       SIDE EFFECTS: Overwrites undo file. Never invents file without caller Apply.
-      SECURITY: Plaintext DNS/RDP priors never written; encryption failure falls back
-            to preserving existing blob when possible.
+      SECURITY: Plaintext DNS/RDP priors never written. An earlier blob this Windows
+            user cannot decrypt is kept as it is, never replaced by a later capture
+            (another administrator may still restore it); no plaintext fallback.
     #>
     if (-not (Ensure-BastionPaths)) { return }
     try {
@@ -745,44 +918,74 @@ function Save-UndoData($Data) {
             return
         }
 
-        # Never write plaintext DNS history; store DPAPI-protected blob only.
+        $existing = Read-BastionUndoData
+
+        # Services and firewall: earlier priors win, later Applies only add.
+        $Data["DisabledServices"] = @(Merge-BastionUndoServiceList -Earlier $(if ($existing) { $existing.DisabledServices } else { $null }) -Later $Data["DisabledServices"])
+        $fw = Merge-BastionUndoFirewallRecord -Existing $existing -Data $Data
+        $Data["FirewallGroups"] = @($fw.FirewallGroups)
+        $Data["FirewallRulePriors"] = @($fw.FirewallRulePriors)
+
+        # DNS: never write plaintext; merge under the earlier snapshot (earlier adapters win).
         $wroteNewDns = $false
         if ($Data.ContainsKey("DnsSnapshot") -and $Data["DnsSnapshot"]) {
-            $snapJson = ($Data["DnsSnapshot"] | ConvertTo-Json -Depth 8 -Compress)
-            $blob = Protect-BastionBlob -PlainText $snapJson
-            if ($blob) {
-                $Data["DnsSnapshotProtected"] = $blob
-                $Data["HasDnsSnapshot"] = $true
-                $wroteNewDns = $true
-            } else {
-                Write-Log "DNS snapshot encryption failed; will try preserve prior blob" -Level Warning
-                $Data["HasDnsSnapshot"] = $false
+            $snap = $Data["DnsSnapshot"]
+            $keepEarlierBlob = $false
+            if ($existing -and $existing.DnsSnapshotProtected) {
+                $earlierSnap = Get-BastionDnsSnapshotFromUndo -UndoData $existing
+                if ($earlierSnap) {
+                    $snap = Merge-BastionDnsSnapshot -Earlier $earlierSnap -Later $snap
+                } else {
+                    $keepEarlierBlob = $true
+                    Write-Log "Earlier DNS snapshot cannot be decrypted by this Windows user; kept as is (not replaced)" -Level Warning
+                }
+            }
+            if (-not $keepEarlierBlob) {
+                $snapJson = ($snap | ConvertTo-Json -Depth 8 -Compress)
+                $blob = Protect-BastionBlob -PlainText $snapJson
+                if ($blob) {
+                    $Data["DnsSnapshotProtected"] = $blob
+                    $Data["HasDnsSnapshot"] = $true
+                    $wroteNewDns = $true
+                } else {
+                    Write-Log "DNS snapshot encryption failed; will try preserve prior blob" -Level Warning
+                    $Data["HasDnsSnapshot"] = $false
+                }
             }
             [void]$Data.Remove("DnsSnapshot")
         }
 
+        # RDP host: the prior from before the FIRST RdpHostLock wins (a later Apply sees the
+        # hardened state). Legacy plaintext priors are re-saved DPAPI-only.
         $wroteNewRdp = $false
         if ($Data.ContainsKey("RdpHostPrior") -and $Data["RdpHostPrior"]) {
-            $priorJson = ($Data["RdpHostPrior"] | ConvertTo-Json -Depth 6 -Compress)
-            $priorBlob = Protect-BastionBlob -PlainText $priorJson
-            if ($priorBlob) {
-                $Data["RdpHostPriorProtected"] = $priorBlob
-                $wroteNewRdp = $true
-            } else {
-                Write-Log "RDP host prior encryption failed; will try preserve prior blob" -Level Warning
-                $Data["RdpHostLocked"] = $false
+            $prior = $Data["RdpHostPrior"]
+            $keepEarlierBlob = $false
+            if ($existing -and ($existing.RdpHostPriorProtected -or $existing.RdpHostPrior)) {
+                $earlierPrior = Get-BastionRdpHostPriorFromUndo -UndoData $existing
+                if ($earlierPrior) {
+                    $prior = $earlierPrior
+                } elseif ($existing.RdpHostPriorProtected) {
+                    $keepEarlierBlob = $true
+                    Write-Log "Earlier RDP host prior cannot be decrypted by this Windows user; kept as is (not replaced)" -Level Warning
+                }
+            }
+            if (-not $keepEarlierBlob) {
+                $priorJson = ($prior | ConvertTo-Json -Depth 6 -Compress)
+                $priorBlob = Protect-BastionBlob -PlainText $priorJson
+                if ($priorBlob) {
+                    $Data["RdpHostPriorProtected"] = $priorBlob
+                    $wroteNewRdp = $true
+                } else {
+                    Write-Log "RDP host prior encryption failed; will try preserve prior blob" -Level Warning
+                    $Data["RdpHostLocked"] = $false
+                }
             }
             [void]$Data.Remove("RdpHostPrior")
         }
 
         # Critical: do not wipe DNS/RDP secrets on later Applies that did not re-capture them
         # (e.g. DNS already matched provider, or RdpHostLock off this run).
-        $existing = $null
-        if (Test-Path -LiteralPath $script:undoFile) {
-            try {
-                $existing = Get-Content -LiteralPath $script:undoFile -Raw -ErrorAction Stop | ConvertFrom-Json
-            } catch { $existing = $null }
-        }
         if ($existing) {
             $hasNewDnsBlob = $wroteNewDns -or (
                 $Data.ContainsKey("DnsSnapshotProtected") -and $Data["DnsSnapshotProtected"]
@@ -799,6 +1002,13 @@ function Save-UndoData($Data) {
                 $Data["RdpHostPriorProtected"] = [string]$existing.RdpHostPriorProtected
                 $Data["RdpHostLocked"] = $true
                 Write-Log "Preserved existing RDP host prior blob across Apply" -NoConsole
+            } elseif (-not $hasNewRdpBlob -and $existing.RdpHostPrior) {
+                # Legacy plaintext prior from an intermediate build: keep it, DPAPI-only.
+                $legacyBlob = Protect-BastionBlob -PlainText ($existing.RdpHostPrior | ConvertTo-Json -Depth 6 -Compress)
+                if ($legacyBlob) {
+                    $Data["RdpHostPriorProtected"] = $legacyBlob
+                    $Data["RdpHostLocked"] = $true
+                }
             }
         }
 

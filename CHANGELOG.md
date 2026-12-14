@@ -7,6 +7,50 @@ From 16.0.1 on, every change that ships gets a new version number and an entry h
 A published release zip is never replaced. The version you see in the Bastion banner
 always matches the zip name and this file.
 
+## 16.0.2 - 2026-12-14
+
+**What this means for your PC:** nothing new is hardened. 16.0.2 fixes how Bastion remembers
+your settings for Undo, plus a few smaller problems. Updating is safe and recommended,
+especially if you run Apply more than once.
+
+### Fixed
+- **Undo after running Apply more than once.** In 16.0.1 and earlier, each Apply replaced
+  the undo record instead of adding to it. A second Apply found your services and firewall
+  rules already turned off, so it recorded nothing for them, and Undo could no longer turn
+  them back on. A second Apply with Remote Desktop lock on recorded the locked state as
+  "before", and a second Apply with a different DNS provider recorded Bastion's DNS as
+  "before". Bastion now keeps what it recorded the first time and only adds new things, so
+  Undo brings back your settings from before your first Apply.
+- **Undo of known CVE fixes (main menu C).** Each fix run replaced the whole CVE undo
+  record, so fixes from an earlier run dropped out of it, and running the same fix again
+  saved the value Bastion had set as the "original". CVE undo now keeps every earlier
+  record and the first value it saw for each setting.
+- **Firewall rules after Undo.** Undo turned on every incoming rule in a group, including
+  rules that were already off before you ever ran Bastion. Bastion now records each rule it
+  turns off and Undo turns back on only those.
+- **Older data folders.** If Bastion keeps its data directly in `C:\Temp` (the layout used by
+  older versions), writing a log line could loop hundreds of times, slowing Bastion down and
+  filling the log. Fixed.
+- **Typing YES.** Prompts that guard a big change say "Type YES (all caps)", but `yes` in
+  lower case was also accepted. Now only `YES` confirms. `NO` or `N` still cancels.
+- **Install location check.** A custom install location could be set to the Windows folder
+  itself (for example `C:\Windows` or `C:\Windows\Temp`). That is now refused.
+
+### Who is affected and what to do
+- **You ran Apply only once, or never used Undo:** nothing to do. Update to 16.0.2.
+- **You ran Apply two or more times with 16.0.1 or earlier:** your saved undo record may be
+  missing services and firewall groups, and your Remote Desktop and DNS "before" values may
+  be Bastion's own settings. 16.0.2 cannot recover what was already overwritten. Your
+  options: use **System Restore** to a restore point from before your first Apply (the
+  strongest rollback, and it still works), or use the Recovery hubs (main menu 9) to turn on
+  only the services, firewall groups, Remote Desktop or DNS you need.
+- **You ran known CVE fixes more than once with 16.0.1 or earlier:** Recovery hub 7 may
+  miss fixes from earlier runs, or put back Bastion's value instead of your original one.
+  Use System Restore if you need the originals.
+- **Undo files from 16.0 and 16.0.1 keep working.** For firewall groups saved by those
+  versions, Undo still turns on every incoming rule in the group, as before, because those
+  files do not say which rules were already off. Records made by 16.0.2 are exact.
+
 ## 16.0.1 - 2026-12-14
 
 **What this means for your PC:** nothing new is changed on your PC. 16.0.1 makes no new

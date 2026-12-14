@@ -47,7 +47,7 @@ If a launch fails after hardening, the cause is almost always **launcher / eleva
 ## Runtime layout
 
 ```
-bastion-hardening-v16.0.1\   (folder name matches the release tag)
+bastion-hardening-v16.0.2\   (folder name matches the release tag)
   Bastion-Hardening.bat      # UAC launcher; High-IL whoami check; goto-safe; calls helpers
   tools-elevate-self.ps1     # UAC re-launch helper (avoids nested parentheses in cmd)
   tools-run-bootstrap.ps1    # Unblock-File + Process Bypass + & Bastion-Hardening.ps1
@@ -162,7 +162,7 @@ Elevated:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Bastion-Hardening.ps1 -BastionSmokeLoadOnly
 ```
 
-Expected: `Bastion smoke load OK v16.0.1 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
+Expected: `Bastion smoke load OK v16.0.2 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
 
 Bat path smoke (elevated host, LanmanServer may be stopped/disabled):
 
@@ -174,7 +174,7 @@ Expected: "Elevated console ready", then main menu (or use `tools-run-bootstrap.
 
 ## Version
 
-Product-facing version is **16.0.1**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
+Product-facing version is **16.0.2**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
 
 Release rules (from 16.0.1):
 

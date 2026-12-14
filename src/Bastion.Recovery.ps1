@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Recovery.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies.
 # Called by: Recovery menus. Strongest rollback remains System Restore.
 # Calls: Unprotect-BastionBlob, domain helpers.
@@ -34,8 +34,11 @@
 # -----------------------------------------------------------------------------
 # Invoke-UndoHardening
 #   Recovery hub 1. Best-effort restore from Bastion-LastApply.json only:
-#   Spooler force-on, tracked DisabledServices, FirewallGroups re-enabled,
+#   Spooler force-on, tracked DisabledServices, the exact inbound rules in
+#   FirewallRulePriors (whole FirewallGroups for 16.0.1 and earlier files),
 #   encrypted DNS snapshot, RDP host prior when RdpHostLocked was stored.
+#   Save-UndoData merges Applies, so these are the states from before the
+#   FIRST Bastion Apply.
 #   Does not reinstall Appx/OneDrive or clear browser enterprise policies.
 # -----------------------------------------------------------------------------
 function Invoke-UndoHardening {
@@ -46,7 +49,7 @@ function Invoke-UndoHardening {
     Write-Host "  Will try to restore (when saved):" -ForegroundColor White
     Write-UxBullets -Items @(
         "Tracked services Bastion disabled"
-        "Firewall groups Bastion locked"
+        "Firewall inbound rules Bastion turned off"
         "Prior DNS snapshot (if a DNS Apply stored one)"
         "RDP host prior (if RdpHostLock ran)"
     )
@@ -74,11 +77,34 @@ function Invoke-UndoHardening {
         }
     }
     if ($undoData -and $undoData.FirewallGroups) {
+        # 16.0.2+: FirewallRulePriors names the exact inbound rules Bastion turned off per group,
+        # so only those are turned back on. A group without an entry comes from a 16.0.1 or
+        # earlier undo file: re-enable its inbound rules as those versions did (the file cannot
+        # say which rules were off before Apply).
+        $ruleRecords = @{}
+        foreach ($r in @($undoData.FirewallRulePriors)) {
+            if ($r -and $r.Group) {
+                $keys = @{}
+                foreach ($rule in @($r.Rules)) { $rk = Get-BastionUndoRuleKey -Rule $rule; if ($rk) { $keys[$rk] = $true } }
+                $ruleRecords[([string]$r.Group).ToLowerInvariant()] = $keys
+            }
+        }
         foreach ($g in @($undoData.FirewallGroups)) {
             try {
-                Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Direction -eq "Inbound" } |
-                    Set-NetFirewallRule -Enabled True -Confirm:$false -ErrorAction SilentlyContinue
+                $inbound = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Direction -eq "Inbound" })
+                $gk = ([string]$g).ToLowerInvariant()
+                if ($ruleRecords.ContainsKey($gk)) {
+                    $keys = $ruleRecords[$gk]
+                    $inbound = @($inbound | Where-Object {
+                            $byName = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ Name = [string]$_.Name })
+                            $byDisplay = Get-BastionUndoRuleKey -Rule ([PSCustomObject]@{ DisplayName = [string]$_.DisplayName })
+                            ($byName -and $keys.ContainsKey($byName)) -or ($byDisplay -and $keys.ContainsKey($byDisplay))
+                        })
+                }
+                foreach ($rule in $inbound) {
+                    Set-NetFirewallRule -InputObject $rule -Enabled True -Confirm:$false -ErrorAction SilentlyContinue
+                }
             } catch {}
         }
     }

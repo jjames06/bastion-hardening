@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Init.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: First module. Declares $script: paths, stats, catalogs, DPAPI entropy salt. No functions.
 # Called by: Bastion-Hardening.ps1 load order 1.
 # Calls: None (assignments only). Config re-resolves LogDirectory after load.
@@ -50,7 +50,7 @@
 # Resolve-BastionLogDirectory may reuse a writable legacy path (flat C:\Temp)
 # or fall back to ProgramData / LOCALAPPDATA / TEMP when C:\Temp is unusable.
 $script:Config = @{
-    ScriptVersion = "16.0.1"
+    ScriptVersion = "16.0.2"
     # Preferred new-store root; Resolve-BastionLogDirectory may reuse legacy C:\Temp or fall back.
     LogDirectory  = "C:\Temp\Bastion"
     # Windows Event Log source name used by Write-Log (Application log).

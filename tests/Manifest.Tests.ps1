@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Manifest.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Pure tests for tools/Test-BastionManifest.ps1 and the bootstrap's own integrity check
 #       (Test-BastionSourceIntegrity): pass, hash mismatch, unlisted module, malformed line.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).

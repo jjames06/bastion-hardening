@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Bastion.TestHelpers.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Shared Pester helpers. Module paths in the bootstrap's load order, the deny-by-default
 #       safety net, the TestDrive data directory, and the System-test gate.
 # Called by: Every tests/*.Tests.ps1 (dot-sourced in BeforeDiscovery and BeforeAll).
@@ -413,9 +413,10 @@ function Set-BastionTestDataDirectory {
     .DESCRIPTION
       Uses the real Bind-BastionDataPaths. Never calls Resolve-BastionLogDirectory, which would
       probe C:\Temp\Bastion, ProgramData and LOCALAPPDATA on the real machine.
-      The leaf must be "Bastion" (like the real store). Any other leaf makes the product recurse
-      forever: Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl (skip branch)
-      -> Write-Log ... (reported product bug; same path a legacy flat C:\Temp store takes).
+      The leaf must be "Bastion" (like the real store). Up to 16.0.1 any other leaf made the
+      product recurse: Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl (skip
+      branch) -> Write-Log ... (fixed in 16.0.2, covered by tests/Core.Tests.ps1). The rule stays
+      so the shared data directory always looks like the real store.
       Set-Acl stays a no-op here, so the directory ACL is requested but never applied.
     #>
     param([Parameter(Mandatory)][string]$Path)

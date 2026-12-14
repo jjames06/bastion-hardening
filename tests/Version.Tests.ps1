@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Version.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Pure release-rule tests: ScriptVersion (src/Bastion.Init.ps1) matches the CHANGELOG top entry,
 #       README "Version **x**", CODEMAP, SECURITY current row, every CODEMAP FILE header, and the
 #       version tools/pack-release.ps1 derives for the zip name.

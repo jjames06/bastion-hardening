@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/SafetyNet.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Proves the deny-by-default safety net covers every command src\ uses, so new Bastion code
 #       cannot reach Windows from a test without a deliberate re-mock.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).

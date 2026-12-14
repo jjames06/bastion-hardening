@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Config.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Pure tests for Bastion.Config.ps1: DPAPI Protect/Unprotect round trip (CurrentUser, in
 #       memory) and Bastion-Config.json save/load inside TestDrive.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).

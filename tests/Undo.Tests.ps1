@@ -146,7 +146,7 @@ Describe "Save-UndoData keeps the state from before the first Apply" {
         Save-UndoData (New-TestApplyRecord)
         $u = Read-BastionUndoData
         @($u.FirewallGroups) | Should -Contain "Remote Desktop"
-        $rec = Get-TestRuleRecord -Group "Remote Desktop"
+        $rec = @(Get-TestRuleRecord -Group "Remote Desktop")
         $rec.Count | Should -Be 1
         @($rec[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("RemoteDesktop-UserMode-In-TCP")
     }
@@ -161,8 +161,8 @@ Describe "Save-UndoData keeps the state from before the first Apply" {
                 [PSCustomObject]@{ Group = "Network Discovery"; Rules = @($n) }))
         $u = Read-BastionUndoData
         @($u.FirewallGroups) | Should -Be @("Remote Desktop", "Network Discovery")
-        @((Get-TestRuleRecord -Group "Remote Desktop")[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("RD-A", "RD-B")
-        @((Get-TestRuleRecord -Group "Network Discovery")[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("ND-NB")
+        @(@(Get-TestRuleRecord -Group "Remote Desktop")[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("RD-A", "RD-B")
+        @(@(Get-TestRuleRecord -Group "Network Discovery")[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("ND-NB")
     }
 
     It "keeps the RDP host prior from before the first Apply, never the hardened state" {
@@ -264,8 +264,8 @@ Describe "Undo files written by 16.0 and 16.0.1 still load and merge" {
         $x = New-TestRule -Name "RD-X" -DisplayName "X"
         Save-UndoData (New-TestApplyRecord -Groups @("Remote Desktop") -RulePriors @([PSCustomObject]@{ Group = "Remote Desktop"; Rules = @($x) }))
         @((Read-BastionUndoData).FirewallGroups) | Should -Be @("Remote Desktop", "Network Discovery")
-        (Get-TestRuleRecord -Group "Remote Desktop").Count | Should -Be 0
-        (Get-TestRuleRecord -Group "Network Discovery").Count | Should -Be 0
+        @(Get-TestRuleRecord -Group "Remote Desktop").Count | Should -Be 0
+        @(Get-TestRuleRecord -Group "Network Discovery").Count | Should -Be 0
     }
 
     It "migrates a legacy plaintext RdpHostPrior to DPAPI and keeps its value" {

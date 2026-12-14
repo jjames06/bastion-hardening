@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 16.0.1  | Yes (current) - https-only link validation; source downloads pass the integrity check; see [CHANGELOG.md](CHANGELOG.md); always use `.bat` |
+| 16.0.2  | Yes (current) - Undo keeps the settings from before your first Apply; exact YES confirms; Windows folder never an install location; see [CHANGELOG.md](CHANGELOG.md); always use `.bat` |
+| 16.0.1  | Superseded - https-only link validation; source downloads pass the integrity check; prefer 16.0.2 |
 | 16.0    | Superseded - Known CVE checks (main menu C, Recovery hub 7); Defender update health; prefer 16.0.1 |
 | 15.9.9  | Unpublished (folded into 16.0) |
 | 15.9.8  | Superseded - opt-in LanHygiene; Recovery home-gateway fingerprint; CFA extra paths; prefer 16.0 |

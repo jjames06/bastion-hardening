@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools/Invoke-BastionLint.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: PSScriptAnalyzer gate. Fails on any Error-severity finding; prints the Warning baseline by rule.
 # Called by: .github/workflows/ci.yml job "lint"; developers before a pull request.
 # Calls: Invoke-ScriptAnalyzer with tools/PSScriptAnalyzerSettings.psd1. Read-only; changes nothing.

@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Programs.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Catalog-only winget installs (no free-typed package IDs) and uninstall-on-confirm.
 # Called by: Programs menu, Apply install queue, Uninstall menu 10.
 # Calls: winget with IDs from the catalog in Init.
@@ -294,6 +294,19 @@ function Test-SafeInstallRoot {
     }
     if (-not $under) {
         return [PSCustomObject]@{ Ok = $false; Reason = "Not on an allowed fixed local volume"; Path = $null }
+    }
+    # The Windows folder itself and everything under it (Temp, Fonts, ...) is never an install
+    # root, on any volume and wherever %SystemRoot% is. The fragments below only cover some
+    # subfolders; 16.0.1 and earlier accepted C:\Windows and C:\Windows\Temp.
+    $winRoots = @()
+    if ($env:SystemRoot) { $winRoots += $env:SystemRoot.TrimEnd('\') }
+    $underWindows = ($fullNorm -match '^[A-Za-z]:\\Windows(\\|$)')
+    foreach ($w in $winRoots) {
+        if ($fullNorm.Equals($w, [StringComparison]::OrdinalIgnoreCase) -or
+            $fullNorm.StartsWith($w + '\', [StringComparison]::OrdinalIgnoreCase)) { $underWindows = $true }
+    }
+    if ($underWindows) {
+        return [PSCustomObject]@{ Ok = $false; Reason = "Blocked system path (the Windows folder)"; Path = $null }
     }
     $lower = $fullNorm.ToLowerInvariant()
     foreach ($frag in $script:BlockedPathFragments) {
@@ -883,19 +896,19 @@ function Invoke-HkcuUninstallString {
         # Typical: "C:\Path\setup.exe" /uninstall /silent
         if ($CommandLine -match '^\s*"([^"]+)"\s*(.*)$') {
             $exe = $Matches[1]
-            $args = $Matches[2]
+            $argLine = $Matches[2]
             if (-not (Test-Path -LiteralPath $exe)) { return $false }
-            Write-Host ("    Running HKCU uninstaller: {0} {1}" -f $exe, $args) -ForegroundColor DarkGray
-            $proc = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru -ErrorAction Stop
+            Write-Host ("    Running HKCU uninstaller: {0} {1}" -f $exe, $argLine) -ForegroundColor DarkGray
+            $proc = Start-Process -FilePath $exe -ArgumentList $argLine -Wait -PassThru -ErrorAction Stop
             return ($proc.ExitCode -eq 0 -or $null -eq $proc.ExitCode)
         }
         if ($CommandLine -match '^\s*(\S+\.exe)(\s+.*)?$') {
             $exe = $Matches[1]
-            $args = if ($Matches[2]) { $Matches[2].Trim() } else { "" }
+            $argLine = if ($Matches[2]) { $Matches[2].Trim() } else { "" }
             if (-not (Test-Path -LiteralPath $exe)) { return $false }
-            Write-Host ("    Running HKCU uninstaller: {0} {1}" -f $exe, $args) -ForegroundColor DarkGray
-            if ($args) {
-                $proc = Start-Process -FilePath $exe -ArgumentList $args -Wait -PassThru -ErrorAction Stop
+            Write-Host ("    Running HKCU uninstaller: {0} {1}" -f $exe, $argLine) -ForegroundColor DarkGray
+            if ($argLine) {
+                $proc = Start-Process -FilePath $exe -ArgumentList $argLine -Wait -PassThru -ErrorAction Stop
             } else {
                 $proc = Start-Process -FilePath $exe -Wait -PassThru -ErrorAction Stop
             }

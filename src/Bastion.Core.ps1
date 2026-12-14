@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Core.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module.
 # Called by: Load order 2. Menus and Apply call these constantly.
 # Calls: Init state. Open-UrlSafe starts the default handler for a URL the caller already chose.
@@ -42,6 +42,9 @@
 # Logging and status lines
 # -----------------------------------------------------------------------------
 
+# True while Write-Log is inside Ensure-BastionPaths (re-entrancy guard, see Write-Log).
+$script:BastionWriteLogEnsuringPaths = $false
+
 function Write-Log {
     <#
     .SYNOPSIS
@@ -65,7 +68,14 @@ function Write-Log {
     if (-not $NoConsole) {
         try { Write-Host $line -ForegroundColor $Color } catch { try { Write-Host $line } catch {} }
     }
-    [void](Ensure-BastionPaths)
+    # Re-entrancy guard: Ensure-BastionPaths can itself log (directory ACL skipped or failed).
+    # Without it, a data folder not named "Bastion" (legacy flat C:\Temp) recursed
+    # Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl -> Write-Log until
+    # PowerShell's call depth limit (16.0.1 and earlier). A nested call just appends its line.
+    if (-not $script:BastionWriteLogEnsuringPaths) {
+        $script:BastionWriteLogEnsuringPaths = $true
+        try { [void](Ensure-BastionPaths) } finally { $script:BastionWriteLogEnsuringPaths = $false }
+    }
     try { Add-Content -LiteralPath $script:logFile -Value $line -ErrorAction SilentlyContinue } catch {}
     try {
         if (-not [System.Diagnostics.EventLog]::SourceExists($script:Config.EventSource)) {
@@ -625,7 +635,9 @@ function Read-ConfirmYes([string]$Prompt = "  Type YES to proceed") {
             Write-Host "  Input error. Type YES to confirm, or NO to cancel." -ForegroundColor Red
             continue
         }
-        if ($a -eq "YES") { return $true }
+        # -ceq: exact, case-sensitive, as the prompt and help say (16.0.1 and earlier used -eq,
+        # which also accepted "yes"). Cancelling stays case-insensitive: it is the safe answer.
+        if ($a -ceq "YES") { return $true }
         if ($a -eq "NO" -or $a -match '^[Nn]$') { return $false }
         Write-Host "  Invalid input. Type YES (all caps) to confirm, or NO to cancel." -ForegroundColor Red
     }
