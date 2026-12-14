@@ -12,19 +12,19 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 
 ## Load order (`src`)
 
-1. `Bastion.Init.ps1` — paths, stats, catalogs. No functions.
-2. `Bastion.Core.ps1` — log, menu primitives, `Open-UrlSafe` (https-only, validated by `ConvertTo-BastionSafeHttpsUri`).
-3. `Bastion.Config.ps1` — JSON config, DPAPI undo secrets.
-4. `Bastion.Programs.ps1` — catalog-only winget.
-5. `Bastion.Services.ps1` — services, firewall groups, tasks.
-6. `Bastion.Browsers.ps1` — policy modes, optional ECH (never default).
-7. `Bastion.Dns.ps1` — preferred DNS + DoH.
-8. `Bastion.Network.ps1` — optional LAN hygiene.
-9. `Bastion.Harden.ps1` — Game DVR, OneDrive, CFA, Defender health, WoW StrictHandle exceptions, RDP host.
-10. `Bastion.Cve.ps1` — detect/compensating controls on this PC.
-11. `Bastion.Apply.ps1` — the only module that should persist most system changes (after Dry Run).
-12. `Bastion.Recovery.ps1` — undo using Config snapshots. System Restore is still the strongest rollback.
-13. `Bastion.Menus.ps1` — main loop.
+1. `Bastion.Init.ps1`: paths, stats, catalogs. No functions.
+2. `Bastion.Core.ps1`: log, menu primitives, `Open-UrlSafe` (https-only, validated by `ConvertTo-BastionSafeHttpsUri`).
+3. `Bastion.Config.ps1`: JSON config, DPAPI undo secrets.
+4. `Bastion.Programs.ps1`: catalog-only winget.
+5. `Bastion.Services.ps1`: services, firewall groups, tasks.
+6. `Bastion.Browsers.ps1`: policy modes, optional ECH (never default).
+7. `Bastion.Dns.ps1`: preferred DNS + DoH.
+8. `Bastion.Network.ps1`: optional LAN hygiene.
+9. `Bastion.Harden.ps1`: Game DVR, OneDrive, CFA, Defender health, WoW StrictHandle exceptions, RDP host.
+10. `Bastion.Cve.ps1`: detect/compensating controls on this PC.
+11. `Bastion.Apply.ps1`: the only module that should persist most system changes (after Dry Run).
+12. `Bastion.Recovery.ps1`: undo using Config snapshots. System Restore is still the strongest rollback.
+13. `Bastion.Menus.ps1`: main loop.
 
 ## What encryption is (and is not)
 

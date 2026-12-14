@@ -234,7 +234,7 @@ Public write-ups (Sep 2026, "BigDiskBuster") describe filling the system drive s
 
 This is a compensating control. Keep headroom on C:. A green shield with week-old signatures is not healthy. If delete fails, a process may still hold the fill file; reboot and try again.
 
-The same row lives in the **v16.0 known CVE checks** catalog (main menu **C**, Recovery **9 → 7**). That catalog also covers September 2026 Windows Update floors, Defender UnDefend/RedSun platform versions, SMBv1, PrintNightmare Point and Print, optional Follina protocol workaround, Wintrust cert padding, WDigest, AlwaysInstallElevated, and VLC 3.0.0–3.0.23. Bastion cannot patch Microsoft kernel CVEs; those rows start Windows Update. See [Cve-checks](wiki/Cve-checks.md).
+The same row lives in the **v16.0 known CVE checks** catalog (main menu **C**, Recovery **9 → 7**). That catalog also covers September 2026 Windows Update floors, Defender UnDefend/RedSun platform versions, SMBv1, PrintNightmare Point and Print, optional Follina protocol workaround, Wintrust cert padding, WDigest, AlwaysInstallElevated, and VLC 3.0.0 to 3.0.23. Bastion cannot patch Microsoft kernel CVEs; those rows start Windows Update. See [Cve-checks](wiki/Cve-checks.md).
 
 ---
 
