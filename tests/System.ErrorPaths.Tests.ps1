@@ -91,6 +91,28 @@ Describe "Undo and CVE revert when the undo record cannot be used" -Tag "System"
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog", "Set-Service", "Start-Service")
     }
 
+    It "Undo with a planted record owned by a standard user changes nothing, does not ask for YES, and keeps the file (review 2, BL2)" {
+        # Would turn every firewall profile off and set a service, if Bastion trusted it.
+        $forged = [ordered]@{ Timestamp = "t"; ScriptVersion = $script:Config.ScriptVersion; ApplyAccount = (Get-BastionCurrentAccountName)
+            DisabledServices = @([ordered]@{ Name = "RemoteRegistry"; Original = "Automatic" })
+            FirewallGroups = @(); FirewallRulePriors = @()
+            FirewallProfilePriors = @("Domain", "Private", "Public" | ForEach-Object { [ordered]@{ Name = $_; Enabled = "False"; DefaultInboundAction = "Allow"; DefaultOutboundAction = "Allow" } }) }
+        $json = $forged | ConvertTo-Json -Depth 8
+        $json | Out-File -LiteralPath $script:undoFile -Encoding utf8
+        $before = [System.IO.File]::ReadAllText($script:undoFile)
+        $script:PlantSid = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+        Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = $script:PlantSid; Writers = @($script:PlantSid) } } -ParameterFilter { $Path -eq $script:undoFile }
+        Mock Get-ServiceState { [PSCustomObject]@{ Name = $Name; Status = "Stopped"; StartType = "Disabled" } }
+        Invoke-UndoHardening
+        Should -Invoke Read-ConfirmYes -Times 0 -Exactly
+        [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+        $text = Get-ShownText
+        $text | Should -Match "did not use its undo record"
+        $text | Should -Match "Nothing was changed"
+        $text | Should -Match "System Restore"
+        Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
+    }
+
     It "CVE revert with a damaged CVE undo file changes nothing and says what to do" {
         $bad = "not json at all"
         [System.IO.File]::WriteAllText($script:cveUndoFile, $bad)

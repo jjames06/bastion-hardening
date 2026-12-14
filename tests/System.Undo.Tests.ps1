@@ -245,15 +245,19 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
 
     It "never falls back to plaintext when DPAPI fails (previous file left unchanged)" {
         # Own starting record: the revert test above retires the file (review B1), so do not rely on test order.
-        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "BASE"; Kind = "RegDword"; Data = @{ Path = $script:WdKey; Name = "UseLogonCredential"; Prior = 1 } })
+        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "BASE"; Kind = "RegDword"; Data = @{ Path = $script:WdKey; Name = "UseLogonCredential"; Prior = 1 } }) | Should -BeTrue
         Test-Path -LiteralPath $script:cveUndoFile | Should -BeTrue
         $before = Get-Content -LiteralPath $script:cveUndoFile -Raw
         $before | Should -Not -BeNullOrEmpty
         Mock Protect-BastionBlob { $null }
-        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "X"; Kind = "RegDword"; Data = @{ Path = "HKLM:\PLAINTEXT-MARKER"; Name = "n"; Prior = 5 } })
+        Mock Write-Status { }
+        Save-BastionCveUndo -Batch @([PSCustomObject]@{ Id = "X"; Kind = "RegDword"; Data = @{ Path = "HKLM:\PLAINTEXT-MARKER"; Name = "n"; Prior = 5 } }) | Should -BeFalse
+        Should -Invoke Write-Status -ParameterFilter { $Message -match "no plaintext fallback" } -Times 1 -Exactly
         $after = Get-Content -LiteralPath $script:cveUndoFile -Raw
         $after | Should -Be $before
         $after | Should -Not -Match "PLAINTEXT-MARKER"
+        # No file anywhere in the data folder may hold the plaintext (a fallback to another name must fail too).
+        Get-ChildItem -LiteralPath (Split-Path -Parent $script:cveUndoFile) -File | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw } | Should -Not -Match "PLAINTEXT-MARKER"
     }
 
     It "reads a legacy plaintext Items file written before the DPAPI wrap" {

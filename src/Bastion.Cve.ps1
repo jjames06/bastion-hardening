@@ -194,13 +194,14 @@ function Save-BastionCveUndo {
     # aside first, or leave it untouched and save nothing. The CVE fixes normally did this
     # already, before anything changed (Test-BastionCveUndoReady).
     $fileState = Get-BastionJsonFileState -Path $path
-    if ($fileState.State -eq "Unreadable") {
-        $aside = Backup-BastionUnreadableFile -Path $path
+    if ($fileState.State -in @("Unreadable", "Untrusted")) {
+        $problem = Get-BastionRecordProblemText -FileState $fileState
+        $aside = Backup-BastionUnreadableFile -Path $path -Tag $(if ($fileState.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
         if (-not $aside) {
-            Write-Status ("Bastion's earlier CVE undo record ({0}) could not be read ({1}) and could not be moved aside, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $fileState.Detail) "Warn"
+            Write-Status ("Bastion's earlier CVE undo record ({0}) {1}, and it could not be moved aside, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $problem) "Warn"
             return $false
         }
-        Write-Status ("Bastion's earlier CVE undo record could not be read ({0}). It was moved to {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $fileState.Detail, (Split-Path -Leaf $aside)) "Warn"
+        Write-Status ("Bastion's earlier CVE undo record {0}. It was moved to {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $problem, (Split-Path -Leaf $aside)) "Warn"
     } elseif ($fileState.State -eq "Ok") {
         $earlier = Get-BastionCveUndo
         if ($earlier -and $earlier.ItemsProtected -and $null -eq $earlier.Items) {
@@ -279,12 +280,13 @@ function Test-BastionCveUndoReady {
     $path = Get-BastionCveUndoPath
     $st = Get-BastionJsonFileState -Path $path
     if ($st.State -eq "Missing") { return @{ Ok = $true; Message = $null } }
-    if ($st.State -eq "Unreadable") {
-        $aside = Backup-BastionUnreadableFile -Path $path
+    if ($st.State -in @("Unreadable", "Untrusted")) {
+        $problem = Get-BastionRecordProblemText -FileState $st
+        $aside = Backup-BastionUnreadableFile -Path $path -Tag $(if ($st.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
         if ($aside) {
-            return @{ Ok = $true; Message = ("Bastion's earlier CVE undo record could not be read ({0}). It was moved to {1} for support. CVE undo will cover this run only; for values from before earlier runs, use System Restore." -f $st.Detail, (Split-Path -Leaf $aside)) }
+            return @{ Ok = $true; Message = ("Bastion's earlier CVE undo record {0}. It was moved to {1} for support. CVE undo will cover this run only; for values from before earlier runs, use System Restore." -f $problem, (Split-Path -Leaf $aside)) }
         }
-        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record ({0}) could not be read ({1}) and could not be moved aside, so Bastion could not record how to undo new fixes. Move that file out of the folder (for example to your Desktop), then try again." -f $path, $st.Detail) }
+        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record ({0}) {1}, and it could not be moved aside, so Bastion could not record how to undo new fixes. Move that file out of the folder (for example to your Desktop), then try again." -f $path, $problem) }
     }
     $u = Get-BastionCveUndo
     if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
@@ -380,9 +382,11 @@ function Get-BastionCveUndo {
         Object with Items array, or $null if missing/unreadable.
     #>
     $path = Get-BastionCveUndoPath
-    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    # Owner check first (16.0.2): a file another account owns or can change is never read.
+    $st = Get-BastionJsonFileState -Path $path
+    if ($st.State -ne "Ok") { return $null }
     try {
-        $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $raw = $st.Data
         if ($raw.ItemsProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$raw.ItemsProtected)
             if ($plain) {
@@ -392,8 +396,60 @@ function Get-BastionCveUndo {
                 Write-Status ("Bastion's CVE undo record {0}." -f (Get-BastionCveUndoBlockedText -Record $raw)) "Warn"
             }
         }
+        if ($null -ne $raw.Items) {
+            $raw | Add-Member -NotePropertyName Items -NotePropertyValue @(Repair-BastionCveUndoItems -Items @($raw.Items)) -Force
+        }
         return $raw
     } catch { return $null }
+}
+
+# Registry values the CVE fixes record (path|name). Undo items for anything else are not
+# Bastion's and are never restored. -contains compares without regard to case.
+$script:BastionCveUndoRegDwordKeys = @(
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint|RestrictDriverInstallationToAdministrators",
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint|NoWarningNoElevationOnInstall",
+    "HKLM:\Software\Microsoft\Cryptography\Wintrust\Config|EnableCertPaddingCheck",
+    "HKLM:\Software\Wow6432Node\Microsoft\Cryptography\Wintrust\Config|EnableCertPaddingCheck",
+    "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest|UseLogonCredential",
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer|AlwaysInstallElevated",
+    "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer|AlwaysInstallElevated",
+    "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters|DisableCompression",
+    "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp|UserAuthentication"
+)
+
+function Repair-BastionCveUndoItems {
+    <#
+      Purpose:
+        Keep only CVE undo items Bastion writes: RegDword for a registry value the CVE fixes
+        change (see $script:BastionCveUndoRegDwordKeys) with an empty or whole-number prior, and
+        RegExport for HKCR\ms-msdt with a backup file named ms-msdt-follina-backup.reg.
+        Each dropped item is shown once (Write-BastionRecordValueWarning).
+      Return:
+        [object[]] of the items kept.
+    #>
+    param([object[]]$Items)
+    $keep = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $kind = ""; $id = ""
+        try { $kind = [string]$item.Kind; $id = [string]$item.Id } catch {}
+        $data = $null
+        try { $data = $item.Data } catch {}
+        $ok = $false
+        if ($kind -eq "RegDword" -and $data) {
+            $key = ("{0}|{1}" -f [string]$data.Path, [string]$data.Name)
+            $prior = [string]$data.Prior
+            $ok = ($script:BastionCveUndoRegDwordKeys -contains $key) -and ($prior -eq "" -or $prior -match '^\d{1,10}$')
+        } elseif ($kind -eq "RegExport" -and $data) {
+            $leaf = ""
+            try { $leaf = Split-Path -Leaf ([string]$data.Backup) } catch {}
+            $ok = ([string]$data.Key -ieq "HKCR\ms-msdt") -and ($leaf -ieq "ms-msdt-follina-backup.reg")
+        }
+        if ($ok) { [void]$keep.Add($item) } else {
+            Write-BastionRecordValueWarning -Record "CVE undo record" -What ("item {0} ({1})" -f $id, $kind)
+        }
+    }
+    return @($keep)
 }
 
 function Add-BastionCveUndoItem {
@@ -1261,6 +1317,12 @@ function Invoke-BastionCveRevertItem {
     if ($kind -eq "RegExport") {
         $bak = [string]$data.Backup
         if ($bak -and (Test-Path -LiteralPath $bak)) {
+            # reg import runs as administrator: a .reg file another account could change is never imported.
+            $trust = Test-BastionRecordFileTrusted -Path $bak
+            if (-not $trust.Ok) {
+                Write-Status ("ms-msdt was not restored: its backup file {0} is not trusted, because {1}. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak, $trust.Reason) "Failed"
+                return $false
+            }
             $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $bak) -Wait -PassThru -WindowStyle Hidden
             Write-Status ("reg import {0} exit {1}" -f $bak, $p.ExitCode) $(if ($p.ExitCode -eq 0) { "Applied" } else { "Failed" })
             return ($p.ExitCode -eq 0)
@@ -1274,8 +1336,8 @@ function Invoke-BastionCveRevertItem {
 
 function Invoke-BastionCveRevertAll {
     $fileState = Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)
-    if ($fileState.State -eq "Unreadable") {
-        Write-Status ("Bastion's CVE undo record ({0}) could not be read ({1}). Nothing was changed. To reverse the CVE fixes, use System Restore to a point from before them. The file was left in place for support." -f (Get-BastionCveUndoPath), $fileState.Detail) "Warn"
+    if ($fileState.State -in @("Unreadable", "Untrusted")) {
+        Write-Status ("Bastion's CVE undo record ({0}) {1}. Nothing was changed. To reverse the CVE fixes, use System Restore to a point from before them. The file was left in place for support." -f (Get-BastionCveUndoPath), (Get-BastionRecordProblemText -FileState $fileState)) "Warn"
         return
     }
     $u = Get-BastionCveUndo
@@ -1483,7 +1545,9 @@ function Show-CveRecoveryMenu {
         $u = Get-BastionCveUndo
         $uState = (Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)).State
         Write-Host "  Live status" -ForegroundColor Cyan
-        if ($uState -eq "Unreadable") {
+        if ($uState -eq "Untrusted") {
+            Write-Host "    Undo file: not trusted, another Windows account can change it (option 2 explains what to do)" -ForegroundColor Yellow
+        } elseif ($uState -eq "Unreadable") {
             Write-Host "    Undo file: cannot be read (option 2 explains what to do)" -ForegroundColor Yellow
         } elseif ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
             Write-Host ("    Undo file: {0}" -f (Get-BastionCveUndoBlockedText -Record $u)) -ForegroundColor Yellow

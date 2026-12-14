@@ -77,7 +77,19 @@ function Invoke-UndoHardening {
     Write-Host "  Will NOT: reinstall Appx/OneDrive, or reverse every registry tweak." -ForegroundColor DarkGray
     Write-Host ""
     # A damaged undo record must not be guessed at: stop before asking for YES, change nothing.
-    $undoState = Get-BastionJsonFileState -Path $script:undoFile
+    $undoState = Read-BastionUndoRecordState
+    if ($undoState.State -eq "Untrusted") {
+        # A record another Windows account owns or can change may have been planted: never act on it.
+        Write-Host ("  Bastion did not use its undo record: {0}." -f $undoState.Detail) -ForegroundColor Red
+        Write-Host ("  File: {0}" -f $script:undoFile) -ForegroundColor DarkGray
+        Write-Host "  Another Windows account may have written that file, so Bastion does not trust it. Nothing was changed." -ForegroundColor Yellow
+        Write-Host "  To go back: use Windows System Restore (press Start, type rstrui, press Enter) and pick" -ForegroundColor White
+        Write-Host "  a point from before your first Apply, or turn on only what you need in the Recovery hubs (main menu 9)." -ForegroundColor White
+        Write-Host "  The file was left in place for support. The next Apply moves it aside and starts a new record." -ForegroundColor DarkGray
+        Write-Log ("Undo refused an untrusted undo record ({0}): {1}" -f $script:undoFile, $undoState.Detail) -Level Warning -NoConsole
+        Wait-ForKey
+        return
+    }
     if ($undoState.State -eq "Unreadable") {
         Write-Host ("  Bastion's undo record could not be read ({0})." -f $undoState.Detail) -ForegroundColor Red
         Write-Host ("  File: {0}" -f $script:undoFile) -ForegroundColor DarkGray
@@ -224,8 +236,10 @@ function Invoke-UndoHardening {
         if ($prior) {
             Write-Host "  [RDP host] Restoring prior system RDP / TermService state..." -ForegroundColor Cyan
             try {
+                # Empty means Windows did not say before Apply: keep Remote Desktop denied (1), the
+                # Windows default. [int] of an empty value is 0, which would have turned it on.
                 $deny = 1
-                try { $deny = [int]$prior.fDenyTSConnections } catch { $deny = 1 }
+                if ([string]$prior.fDenyTSConnections -eq "0") { $deny = 0 }
                 $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
                 Set-ItemProperty -Path $path -Name fDenyTSConnections -Value $deny -Type DWord -Force -ErrorAction Stop
                 Write-Status ("fDenyTSConnections restored to {0}" -f $deny) "Applied"

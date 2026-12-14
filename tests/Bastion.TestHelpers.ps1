@@ -116,6 +116,7 @@ $script:BastionReviewedStaticCalls = @{
     "[System.IO.Path]::GetFileNameWithoutExtension"           = "pure"
     "[System.IO.Path]::GetFullPath"                           = "pure"
     "[System.Management.ManagementDateTimeConverter]::ToDateTime" = "pure"
+    "[System.Net.IPAddress]::TryParse"                        = "pure"
     "[System.Security.Cryptography.ProtectedData]::Protect"   = "DPAPI CurrentUser, in memory"
     "[System.Security.Cryptography.ProtectedData]::Unprotect" = "DPAPI CurrentUser, in memory"
     "[System.Uri]::TryCreate"                                 = "pure"
@@ -422,6 +423,12 @@ function Set-BastionTestDataDirectory {
       branch) -> Write-Log ... (fixed in 16.0.2, covered by tests/Core.Tests.ps1). The rule stays
       so the shared data directory always looks like the real store.
       Set-Acl stays a no-op here, so the directory ACL is requested but never applied.
+      Record trust (16.0.2): files the tests write are owned by the test account and inherit its
+      permissions, so the real owner check would refuse every one of them. Get-BastionFileAclFacts
+      is therefore mocked to report each file as Bastion's own (owned by Administrators, nobody
+      else can change it). tests/RecordTrust.Tests.ps1 re-mocks it with a planted file's facts and
+      also runs the real reader on a TestDrive file. The legacy flat folder Bastion copies from
+      (normally C:\Temp) is moved into the sandbox as well.
     #>
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-BastionPathInSandbox -Path $Path)) { throw "Refusing a data directory outside TestDrive: $Path" }
@@ -429,6 +436,8 @@ function Set-BastionTestDataDirectory {
     if (-not (Test-Path -LiteralPath $Path)) {
         & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $Path -Force | Out-Null
     }
+    Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+    $script:BastionLegacyFlatTempDir = Join-Path (Split-Path -Parent $Path) "LegacyFlatTemp"
     Bind-BastionDataPaths -LogDirectory $Path
     foreach ($p in @($script:logFile, $script:undoFile, $script:cveUndoFile, $script:configFile, $script:sessionFile, $script:tempDir)) {
         if (-not (Test-BastionPathInSandbox -Path $p)) { throw "Bastion data path escaped TestDrive: $p" }

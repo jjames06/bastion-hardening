@@ -440,7 +440,7 @@ try {
         Bind-BastionDataPaths -LogDirectory $resolvedLog
     } else {
         Write-Host "  WARNING: Could not create a writable Bastion data directory." -ForegroundColor Red
-        Write-Host "  Tried C:\Temp\Bastion, C:\Temp, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion." -ForegroundColor Yellow
+        Write-Host "  Tried C:\Temp\Bastion, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion." -ForegroundColor Yellow
         Bind-BastionDataPaths -LogDirectory "C:\Temp\Bastion"
     }
 

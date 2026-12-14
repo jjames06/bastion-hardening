@@ -54,17 +54,20 @@ function Get-BastionDataDirCandidates {
     .SYNOPSIS
       Ordered list of possible Bastion data roots (existing-state discovery).
     .DESCRIPTION
-      WHAT: Builds unique paths: C:\Temp\Bastion, legacy flat C:\Temp,
-            ProgramData\Bastion, LOCALAPPDATA\Bastion, TEMP\Bastion.
+      WHAT: Builds unique paths: C:\Temp\Bastion, ProgramData\Bastion,
+            LOCALAPPDATA\Bastion, TEMP\Bastion. Every candidate is a folder named Bastion.
       WHY: Resolve-BastionLogDirectory reuses writable dirs that already hold state
             before creating a brand-new store.
+      SECURITY (16.0.2): the legacy flat C:\Temp is no longer a data folder. Any signed-in
+            account can write files there and Bastion cannot lock it, so a standard account
+            could plant an undo record. Import-BastionLegacyTempState copies old files from it
+            once, after checking who owns them.
       RETURN: [string[]] of candidate absolute paths (may not exist yet).
       NOTES: %TEMP%\Bastion is last because wipe-prone (user temp cleanup).
     #>
     # Discovery order for existing state + durable fallbacks. %TEMP%\Bastion is last (wipe-prone).
     $raw = @(
         (Join-Path "C:\Temp" "Bastion"),
-        "C:\Temp",   # legacy flat layout (pre-subfolder)
         (Join-Path $env:ProgramData "Bastion"),
         (Join-Path $env:LOCALAPPDATA "Bastion"),
         (Join-Path $env:TEMP "Bastion")
@@ -106,15 +109,19 @@ function Test-BastionStatePresent {
     .SYNOPSIS
       True if Dir already contains any Bastion durable state file.
     .DESCRIPTION
-      WHAT: Looks for Config, LastApply, BrowserPolicies-State, or Session JSON.
-      WHY: Prefer reusing a store that has real user history over a fresh empty path.
+      WHAT: Looks for Config, LastApply, BrowserPolicies-State, or Session JSON that passes
+            Test-BastionRecordFileTrusted (owned by Administrators, SYSTEM or TrustedInstaller,
+            and no other account can change it).
+      WHY: Prefer reusing a store that has real user history over a fresh empty path. A
+            folder holding only files another account planted must not win.
       RETURN: [bool].
     #>
     param([string]$Dir)
     if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
     if (-not (Test-Path -LiteralPath $Dir)) { return $false }
     foreach ($name in @("Bastion-Config.json", "Bastion-LastApply.json", "Bastion-BrowserPolicies-State.json", "Bastion-Session.json")) {
-        if (Test-Path -LiteralPath (Join-Path $Dir $name)) { return $true }
+        $p = Join-Path $Dir $name
+        if ((Test-Path -LiteralPath $p) -and (Test-BastionRecordFileTrusted -Path $p).Ok) { return $true }
     }
     return $false
 }
@@ -128,6 +135,9 @@ function Resolve-BastionLogDirectory {
             Bastion-Config.json mtime. (2) Else first writable preferredNew path.
       WHY: Users moving between versions should keep undo/config; new installs
             prefer C:\Temp\Bastion over wipeable %TEMP%.
+      SECURITY (16.0.2): only folders named Bastion are used (Bastion locks those to SYSTEM
+            and Administrators). The legacy flat C:\Temp is never chosen, even when it holds a
+            newer Bastion-Config.json: any signed-in account can write there.
       RETURN: [string] path, or $null if nothing is writable.
       SIDE EFFECTS: May create directories via Test-BastionDirWritable.
     #>
@@ -136,6 +146,7 @@ function Resolve-BastionLogDirectory {
     $candidates = @(Get-BastionDataDirCandidates)
     $withState = [System.Collections.Generic.List[object]]::new()
     foreach ($c in $candidates) {
+        if ((Split-Path -Leaf ([string]$c).TrimEnd('\')) -ne "Bastion") { continue }
         if (-not (Test-Path -LiteralPath $c)) { continue }
         if (-not (Test-BastionStatePresent -Dir $c)) { continue }
         if (-not (Test-BastionDirWritable -Path $c)) { continue }
@@ -151,12 +162,11 @@ function Resolve-BastionLogDirectory {
         return $best.Path
     }
 
-    # New store: durable first. Prefer C:\Temp\Bastion over flat C:\Temp and over wipeable %TEMP%.
+    # New store: durable first. Prefer C:\Temp\Bastion over wipeable %TEMP%. Never flat C:\Temp.
     $preferredNew = @(
         (Join-Path "C:\Temp" "Bastion"),
         (Join-Path $env:ProgramData "Bastion"),
         (Join-Path $env:LOCALAPPDATA "Bastion"),
-        "C:\Temp",
         (Join-Path $env:TEMP "Bastion")
     )
     foreach ($c in $preferredNew) {
@@ -183,6 +193,83 @@ function Bind-BastionDataPaths {
     $script:cveUndoFile = Join-Path $LogDirectory "Bastion-CveUndo.json"
     $script:configFile = Join-Path $LogDirectory "Bastion-Config.json"
     $script:sessionFile = Join-Path $LogDirectory "Bastion-Session.json"
+}
+
+# Older versions could keep their data directly in this folder (no Bastion subfolder).
+$script:BastionLegacyFlatTempDir = "C:\Temp"
+# Written in the data folder after the one-time copy from the flat folder, so it never runs twice.
+$script:BastionLegacyImportMarkerName = "Bastion-LegacyTempImport.json"
+
+function Import-BastionLegacyTempState {
+    <#
+    .SYNOPSIS
+      Once: copy Bastion's files from the old flat C:\Temp into the data folder, if Bastion owns them.
+    .DESCRIPTION
+      WHAT: Looks in $script:BastionLegacyFlatTempDir for Bastion-Config.json,
+            Bastion-LastApply.json, Bastion-CveUndo.json and Bastion-BrowserPolicies-State.json.
+            Each one that the data folder does not have yet and that passes
+            Test-BastionRecordFileTrusted is copied in and locked to SYSTEM and Administrators.
+            A file that fails the check is not copied, and the message says why. The originals
+            are left where they are. A marker file in the data folder records that this ran.
+      WHY: 16.0.2 no longer uses flat C:\Temp as its data folder (any signed-in account can
+            write there), but people who used an older layout keep their settings and undo record.
+      RETURN: [string[]] names copied (may be empty). Never throws.
+    #>
+    $flat = [string]$script:BastionLegacyFlatTempDir
+    $dataDir = [string]$script:Config.LogDirectory
+    if ([string]::IsNullOrWhiteSpace($flat) -or [string]::IsNullOrWhiteSpace($dataDir)) { return @() }
+    if ($flat.TrimEnd('\') -ieq $dataDir.TrimEnd('\')) { return @() }
+    $marker = Join-Path $dataDir $script:BastionLegacyImportMarkerName
+    if (Test-Path -LiteralPath $marker) { return @() }
+    $copied = [System.Collections.Generic.List[string]]::new()
+    $refused = [System.Collections.Generic.List[string]]::new()
+    $kept = [System.Collections.Generic.List[string]]::new()
+    $failed = [System.Collections.Generic.List[string]]::new()
+    $seen = $false
+    try {
+        foreach ($name in @("Bastion-Config.json", "Bastion-LastApply.json", "Bastion-CveUndo.json", "Bastion-BrowserPolicies-State.json")) {
+            $src = Join-Path $flat $name
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+            $seen = $true
+            $dest = Join-Path $dataDir $name
+            if (Test-Path -LiteralPath $dest) { [void]$kept.Add($name); continue }
+            $trust = Test-BastionRecordFileTrusted -Path $src
+            if (-not $trust.Ok) { [void]$refused.Add(("{0} ({1})" -f $name, $trust.Reason)); continue }
+            try {
+                Copy-Item -LiteralPath $src -Destination $dest -ErrorAction Stop
+                Set-BastionSensitiveFileAcl -Path $dest
+                [void]$copied.Add($name)
+            } catch {
+                [void]$failed.Add(("{0} ({1})" -f $name, $_.Exception.Message))
+            }
+        }
+    } catch {
+        Write-Log ("Copying older files from {0} failed: {1}" -f $flat, $_.Exception.Message) -Level Warning -NoConsole
+        return @($copied)
+    }
+    if (-not $seen) { return @() }
+    if ($copied.Count -gt 0) {
+        Write-Status ("Bastion now keeps its data only in {0}. It copied your files from the older folder {1} ({2}). The originals in {1} were left as they were." -f $dataDir, $flat, ($copied -join ", ")) "Info"
+    }
+    if ($kept.Count -gt 0) {
+        Write-Log ("Older copies in {0} were not used because {1} already has them: {2}" -f $flat, $dataDir, ($kept -join ", ")) -NoConsole
+    }
+    if ($refused.Count -gt 0) {
+        Write-Status ("Bastion did not copy these files from the older folder {0}, because another Windows account could have changed them: {1}. They were left where they were and Bastion does not use them. If you need settings from before an older Apply, use System Restore." -f $flat, ($refused -join "; ")) "Warn"
+    }
+    if ($failed.Count -gt 0) {
+        # Not marked done: the next start tries again.
+        Write-Status ("Bastion could not copy these files from the older folder {0}: {1}. Nothing was changed. Bastion tries again the next time it starts." -f $flat, ($failed -join "; ")) "Warn"
+        return @($copied)
+    }
+    try {
+        $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = $flat; Copied = @($copied); NotCopied = @($refused); AlreadyPresent = @($kept) }
+        ($note | ConvertTo-Json -Depth 4) | Out-File -LiteralPath $marker -Encoding utf8 -Force -ErrorAction Stop
+        Set-BastionSensitiveFileAcl -Path $marker
+    } catch {
+        Write-Log ("Could not write {0}: {1}" -f $marker, $_.Exception.Message) -Level Warning -NoConsole
+    }
+    return @($copied)
 }
 
 function Ensure-BastionPaths {
@@ -283,6 +370,10 @@ function Load-BrowserPolicyStateFile {
     # Restore last-change metadata only. Wanted modes live in Bastion-Config.json.
     $path = Get-BrowserPolicyStatePath
     if (-not (Test-Path -LiteralPath $path)) { return }
+    if (-not (Test-BastionRecordFileTrusted -Path $path).Ok) {
+        Write-Log ("Browser policy state not used (another account owns or can change it): {0}" -f $path) -Level Warning -NoConsole
+        return
+    }
     try {
         $data = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($data.LastChange) {
@@ -373,6 +464,9 @@ function Initialize-BastionDataStore {
         return $false
     }
 
+    # Older layout: copy Bastion's own files from flat C:\Temp once (after an owner check).
+    [void](Import-BastionLegacyTempState)
+
     $script:HadPriorConfig = Test-Path -LiteralPath $script:configFile
     $script:HadPriorApply  = Test-Path -LiteralPath $script:undoFile
     $script:FirstRunSeeded = $false
@@ -380,7 +474,8 @@ function Initialize-BastionDataStore {
     Load-BastionConfig
     Load-BrowserPolicyStateFile
 
-    if (-not $script:HadPriorConfig) {
+    # Also seed when Load-BastionConfig moved an untrusted config aside.
+    if (-not $script:HadPriorConfig -or -not (Test-Path -LiteralPath $script:configFile)) {
         # Materialize a real config on first run / after wipe so the store is not empty theater.
         Save-BastionConfig
         $script:FirstRunSeeded = $true
@@ -465,8 +560,11 @@ function Set-BastionSensitiveFileAcl {
             for SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544), by SID so it works
             on Windows in any display language.
       WHY: Local standard users should not casually read undo blobs or custom paths
-            stored in Bastion-Config.json.
-      RETURN: None. Failures log Warning and leave prior ACL.
+            stored in Bastion-Config.json. The owner is set to Administrators (16.0.2), which is
+            what Test-BastionRecordFileTrusted expects before Bastion reads the file again.
+            Elevated processes already create files owned by Administrators on default Windows.
+      RETURN: None. Failures log Warning and leave prior ACL. If Windows refuses the owner
+            change, the permissions are still locked (second try without the owner).
       ELEVATION: Typically requires admin to rewrite ACLs under shared data roots.
     #>
     param([Parameter(Mandatory)][string]$Path)
@@ -479,10 +577,22 @@ function Set-BastionSensitiveFileAcl {
         foreach ($r in $rules) {
             try { [void]$acl.RemoveAccessRule($r) } catch {}
         }
-        foreach ($sid in (Get-BastionLockdownSids)) {
+        $sids = @(Get-BastionLockdownSids)
+        foreach ($sid in $sids) {
             $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "Allow")))
         }
-        Set-Acl -LiteralPath $Path -AclObject $acl
+        try {
+            $acl.SetOwner($sids[1])
+            Set-Acl -LiteralPath $Path -AclObject $acl
+        } catch {
+            $acl = Get-Acl -LiteralPath $Path
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($r in @($acl.Access)) { try { [void]$acl.RemoveAccessRule($r) } catch {} }
+            foreach ($sid in $sids) {
+                $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "Allow")))
+            }
+            Set-Acl -LiteralPath $Path -AclObject $acl
+        }
     } catch {
         Write-Log ("Set-BastionSensitiveFileAcl failed: {0}" -f $_.Exception.Message) -Level Warning
     }
@@ -501,6 +611,97 @@ function Get-BastionLockdownSids {
         (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")),
         (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544"))
     )
+}
+
+# -----------------------------------------------------------------------------
+# Record trust: who owns a record file, and who else can change it (16.0.2)
+# -----------------------------------------------------------------------------
+
+# Accounts allowed to own or change a Bastion record: Administrators, SYSTEM, TrustedInstaller.
+$script:BastionTrustedRecordSids = @(
+    "S-1-5-32-544",
+    "S-1-5-18",
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+)
+
+function Get-BastionFileAclFacts {
+    <#
+    .SYNOPSIS
+      Read a file's owner and every account other than Administrators, SYSTEM and
+      TrustedInstaller that an Allow rule lets change it.
+    .DESCRIPTION
+      WHAT: Get-Acl (read only). An Allow rule counts as "can change" when it grants write
+            data, append data, change permissions, take ownership, or generic write/all
+            (Modify and Full control include these). Inherit-only rules do not apply to the
+            file itself and are skipped. Deny rules never add rights and are skipped.
+      RETURN: PSCustomObject @{ OwnerSid = [string] or $null; Writers = [string[]] SIDs }.
+            Throws when the ACL cannot be read (the caller treats that as not trusted).
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $owner = $null
+    try { $owner = [string]$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = $null }
+    $writeMask = [int64](0x2 -bor 0x4 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    $writers = [System.Collections.Generic.List[string]]::new()
+    foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+        if ($null -eq $rule) { continue }
+        if ([string]$rule.AccessControlType -ne "Allow") { continue }
+        if (([int]$rule.PropagationFlags -band [int][System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+        $rights = [int64]([int]$rule.FileSystemRights)
+        if ($rights -lt 0) { $rights = $rights + 4294967296 }
+        if (($rights -band $writeMask) -eq 0) { continue }
+        $sid = [string]$rule.IdentityReference.Value
+        if ($script:BastionTrustedRecordSids -contains $sid) { continue }
+        if (-not $writers.Contains($sid)) { [void]$writers.Add($sid) }
+    }
+    return [PSCustomObject]@{ OwnerSid = $owner; Writers = @($writers) }
+}
+
+function Get-BastionAccountLabel {
+    <#
+    .SYNOPSIS
+      A readable name for a SID (for example "PC\Sam" or "Authenticated Users"), else the SID.
+    #>
+    param([string]$Sid)
+    if ([string]::IsNullOrWhiteSpace($Sid)) { return "an unknown account" }
+    try {
+        $name = (New-Object System.Security.Principal.SecurityIdentifier($Sid)).Translate([System.Security.Principal.NTAccount]).Value
+        if ($name) { return [string]$name }
+    } catch {}
+    return $Sid
+}
+
+function Test-BastionRecordFileTrusted {
+    <#
+    .SYNOPSIS
+      May Bastion read this record file? Only when Administrators, SYSTEM or TrustedInstaller
+      owns it and no other account can change it.
+    .DESCRIPTION
+      WHY: Up to 16.0.2 Bastion read its undo, CVE undo and config files from folders a standard
+            account could write to (for example flat C:\Temp, or a C:\Temp\Bastion folder that
+            account created first). A planted record could make Undo turn Windows Firewall off
+            or set services and DNS. Bastion's own files are owned by Administrators (elevated
+            processes create them that way, and Set-BastionSensitiveFileAcl sets it) and only
+            SYSTEM and Administrators can change them.
+      RETURN: PSCustomObject @{ Ok = [bool]; Reason = [string] or $null }. Never throws: an ACL
+            that cannot be read is not trusted.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        $facts = Get-BastionFileAclFacts -Path $Path
+    } catch {
+        return [PSCustomObject]@{ Ok = $false; Reason = ("Bastion could not check who owns it ({0})" -f $_.Exception.Message) }
+    }
+    $owner = [string]$facts.OwnerSid
+    if ([string]::IsNullOrWhiteSpace($owner) -or $script:BastionTrustedRecordSids -notcontains $owner) {
+        return [PSCustomObject]@{ Ok = $false; Reason = ("it is owned by {0}, not by Administrators" -f (Get-BastionAccountLabel -Sid $owner)) }
+    }
+    $writers = @($facts.Writers | Where-Object { $_ })
+    if ($writers.Count -gt 0) {
+        $names = @($writers | ForEach-Object { Get-BastionAccountLabel -Sid ([string]$_) })
+        return [PSCustomObject]@{ Ok = $false; Reason = ("{0} can change it" -f ($names -join ", ")) }
+    }
+    return [PSCustomObject]@{ Ok = $true; Reason = $null }
 }
 
 # Data folder whose skipped directory ACL was already logged this session (see below).
@@ -678,7 +879,7 @@ function Get-BastionDnsSnapshotFromUndo {
         if ($UndoData.DnsSnapshotProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$UndoData.DnsSnapshotProtected)
             if ($plain) {
-                return ($plain | ConvertFrom-Json)
+                return (Repair-BastionDnsSnapshotValues -Snapshot ($plain | ConvertFrom-Json))
             }
             Write-BastionUndoReadWarning -Blob ([string]$UndoData.DnsSnapshotProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "DNS settings" -Fallback "set DNS in Recovery (main menu 9) > Network.")
             return $null
@@ -746,6 +947,15 @@ function Load-BastionConfig {
             must exist as Leaf .exe paths; unknown section keys ignored.
     #>
     if (-not (Test-Path -LiteralPath $script:configFile)) { return }
+    # Owner check first (16.0.2): a config another account owns or can change is not used. It is
+    # moved aside (kept for support) so Bastion starts from its defaults and saves a fresh one.
+    $trust = Test-BastionRecordFileTrusted -Path $script:configFile
+    if (-not $trust.Ok) {
+        $aside = Backup-BastionUnreadableFile -Path $script:configFile -Tag "untrusted"
+        $where = if ($aside) { ("It was moved to {0} for support." -f (Split-Path -Leaf $aside)) } else { "It could not be moved aside and was left as it is." }
+        Write-Status ("Bastion did not use its saved choices ({0}): {1}. Another Windows account may have written that file. Bastion starts with its default choices; nothing on your PC was changed. {2} Check your choices in main menu 4 before you run Apply." -f $script:configFile, $trust.Reason, $where) "Warn"
+        return
+    }
     try {
         $data = Get-Content -LiteralPath $script:configFile -Raw -ErrorAction Stop | ConvertFrom-Json
         if ($data.Sections) {
@@ -1078,16 +1288,17 @@ function Save-UndoData($Data) {
         # aside first (support may recover it), or leave it untouched and save nothing. Apply
         # normally did this already, before its YES prompt (Test-BastionApplyUndoReady).
         $existing = $null
-        $undoState = Get-BastionJsonFileState -Path $script:undoFile
+        $undoState = Read-BastionUndoRecordState
         if ($undoState.State -eq "Ok") {
             $existing = $undoState.Data
-        } elseif ($undoState.State -eq "Unreadable") {
-            $aside = Backup-BastionUnreadableFile -Path $script:undoFile
+        } elseif ($undoState.State -in @("Unreadable", "Untrusted")) {
+            $problem = Get-BastionRecordProblemText -FileState $undoState
+            $aside = Backup-BastionUnreadableFile -Path $script:undoFile -Tag $(if ($undoState.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
             if (-not $aside) {
-                Write-Status ("Bastion's earlier undo record ({0}) could not be read ({1}) and could not be moved aside, so it was left as it is. The undo record for this Apply was NOT saved: Undo cannot reverse this Apply. Use System Restore to go back if you need to." -f $script:undoFile, $undoState.Detail) "Failed"
+                Write-Status ("Bastion's earlier undo record ({0}) {1}, and it could not be moved aside, so it was left as it is. The undo record for this Apply was NOT saved: Undo cannot reverse this Apply. Use System Restore to go back if you need to." -f $script:undoFile, $problem) "Failed"
                 return
             }
-            Write-Status ("Bastion's earlier undo record could not be read ({0}). It was moved to {1} for support. The new undo record covers this Apply only; for settings from before earlier Applies, use System Restore." -f $undoState.Detail, (Split-Path -Leaf $aside)) "Warn"
+            Write-Status ("Bastion's earlier undo record {0}. It was moved to {1} for support. The new undo record covers this Apply only; for settings from before earlier Applies, use System Restore." -f $problem, (Split-Path -Leaf $aside)) "Warn"
         }
 
         # Firewall profiles (on / default inbound / default outbound): earlier values win.
@@ -1260,14 +1471,35 @@ function Get-BastionRdpHostPriorFromUndo {
     try {
         if ($UndoData.RdpHostPriorProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$UndoData.RdpHostPriorProtected)
-            if ($plain) { return ($plain | ConvertFrom-Json) }
+            if ($plain) { return (Test-BastionRdpPriorValues -Prior ($plain | ConvertFrom-Json)) }
             Write-BastionUndoReadWarning -Blob ([string]$UndoData.RdpHostPriorProtected) -Text (Get-BastionUndoReadFailureText -UndoData $UndoData -What "Remote Desktop settings" -Fallback "use Recovery (main menu 9) > Network > Remote access.")
             return $null
         }
         # Legacy / intermediate builds may have stored prior in plaintext.
-        if ($UndoData.RdpHostPrior) { return $UndoData.RdpHostPrior }
+        if ($UndoData.RdpHostPrior) { return (Test-BastionRdpPriorValues -Prior $UndoData.RdpHostPrior) }
     } catch {}
     return $null
+}
+
+function Test-BastionRdpPriorValues {
+    <#
+    .SYNOPSIS
+      Return the Remote Desktop prior only when fDenyTSConnections is 0, 1 or empty (Windows did
+      not say) and the start type is one Bastion records (Automatic, AutomaticDelayedStart,
+      Manual, Disabled, "Not found" or empty).
+    .RETURN
+      The prior object, or $null (shown once) when a value is not one Bastion writes.
+    #>
+    param($Prior)
+    if ($null -eq $Prior) { return $null }
+    $deny = ""; $st = ""
+    try { $deny = [string]$Prior.fDenyTSConnections } catch {}
+    try { $st = [string]$Prior.ServiceStartType } catch {}
+    if ($deny -notin @("0", "1", "") -or ($st -and $st -notin @("Automatic", "AutomaticDelayedStart", "Manual", "Disabled", "Not found"))) {
+        Write-BastionRecordValueWarning -What ("Remote Desktop settings (fDenyTSConnections '{0}', start type '{1}')" -f $deny, $st)
+        return $null
+    }
+    return $Prior
 }
 
 function Get-BastionJsonFileState {
@@ -1275,15 +1507,22 @@ function Get-BastionJsonFileState {
     .SYNOPSIS
       Tell a missing JSON record file apart from one that exists but cannot be read.
     .DESCRIPTION
-      WHAT: Reads the file and parses it. State is Missing (no file), Ok (a JSON object)
-            or Unreadable (cannot be opened, empty, broken JSON, or not a JSON object).
+      WHAT: Checks who owns the file first (Test-BastionRecordFileTrusted), then reads and
+            parses it. State is Missing (no file), Ok (a JSON object), Untrusted (another
+            account owns it or can change it; the content is not read) or Unreadable (cannot
+            be opened, empty, broken JSON, or not a JSON object).
       WHY: Undo files must never be treated as "no record" when one exists: saving over a
-            damaged file would destroy the only copy, and Undo must not act on it.
+            damaged file would destroy the only copy, and Undo must not act on it. A file a
+            standard account could have written must never be acted on (16.0.2).
       RETURN: PSCustomObject @{ State; Data; Detail }. Never throws.
     #>
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         return [PSCustomObject]@{ State = "Missing"; Data = $null; Detail = $null }
+    }
+    $trust = Test-BastionRecordFileTrusted -Path $Path
+    if (-not $trust.Ok) {
+        return [PSCustomObject]@{ State = "Untrusted"; Data = $null; Detail = [string]$trust.Reason }
     }
     try {
         $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
@@ -1296,28 +1535,43 @@ function Get-BastionJsonFileState {
     }
 }
 
+function Get-BastionRecordProblemText {
+    <#
+    .SYNOPSIS
+      Plain words for why a record file was not used: "could not be read (...)" for a damaged
+      file, "is not trusted: ... ." for one another account owns or can change.
+    #>
+    param([Parameter(Mandatory)]$FileState)
+    if ([string]$FileState.State -eq "Untrusted") {
+        return ("is not trusted, because {0}. Another Windows account may have written it, so Bastion does not use it" -f $FileState.Detail)
+    }
+    return ("could not be read ({0})" -f $FileState.Detail)
+}
+
 function Backup-BastionUnreadableFile {
     <#
     .SYNOPSIS
-      Move a record file Bastion cannot read aside, next to it, so a new record can start.
+      Move a record file Bastion cannot read (or does not trust) aside, next to it, so a new
+      record can start.
     .DESCRIPTION
-      WHAT: Renames <name>.json to <name>.unreadable-<yyyyMMdd-HHmmss>.json in the same folder
-            and restricts it to SYSTEM + Administrators. A rename is one step: the damaged
-            file is never half-copied, and the original name is free only when it worked.
-      WHY: The damaged file may still help support recover settings. Bastion never deletes it.
+      WHAT: Renames <name>.json to <name>.<Tag>-<yyyyMMdd-HHmmss>.json in the same folder
+            (Tag "unreadable" or "untrusted") and restricts it to SYSTEM + Administrators.
+            A rename is one step: the file is never half-copied, and the original name is
+            free only when it worked.
+      WHY: The file may still help support recover settings. Bastion never deletes it.
       RETURN: Full path of the moved file, or $null if it could not be moved (the original is
             then untouched and the caller must not write a new record over it).
     #>
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [ValidateSet("unreadable", "untrusted")][string]$Tag = "unreadable")
     try {
         $dir = Split-Path -Parent $Path
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($Path)
         $ext = [System.IO.Path]::GetExtension($Path)
-        $dest = Join-Path $dir ("{0}.unreadable-{1}{2}" -f $stem, (Get-Date -Format "yyyyMMdd-HHmmss"), $ext)
+        $dest = Join-Path $dir ("{0}.{1}-{2}{3}" -f $stem, $Tag, (Get-Date -Format "yyyyMMdd-HHmmss"), $ext)
         $n = 1
         while (Test-Path -LiteralPath $dest) {
             $n++
-            $dest = Join-Path $dir ("{0}.unreadable-{1}-{2}{3}" -f $stem, (Get-Date -Format "yyyyMMdd-HHmmss"), $n, $ext)
+            $dest = Join-Path $dir ("{0}.{1}-{2}-{3}{4}" -f $stem, $Tag, (Get-Date -Format "yyyyMMdd-HHmmss"), $n, $ext)
         }
         Move-Item -LiteralPath $Path -Destination $dest -ErrorAction Stop
         Set-BastionSensitiveFileAcl -Path $dest
@@ -1336,9 +1590,208 @@ function Read-BastionUndoData {
       WHAT: Get-BastionJsonFileState on the undo file. Does not decrypt nested blobs.
       WHY: Undo, Get-LastApplyInfo, and Recovery all share one read path. Callers that
             must tell "missing" from "unreadable" use Get-BastionJsonFileState.
-      RETURN: Object or $null (never throws).
+      RETURN: Object or $null (never throws). Values are checked (Read-BastionUndoRecordState).
     #>
-    return (Get-BastionJsonFileState -Path $script:undoFile).Data
+    return (Read-BastionUndoRecordState).Data
+}
+
+# Value warnings already shown this session (Apply reads the record several times).
+$script:BastionRecordValueWarned = @{}
+
+function Write-BastionRecordValueWarning {
+    <#
+    .SYNOPSIS
+      Say once per session that part of a record was not used because a value is not one
+      Bastion writes. Repeats go to the log only.
+    #>
+    param([Parameter(Mandatory)][string]$What, [string]$Record = "undo record")
+    if ($null -eq $script:BastionRecordValueWarned) { $script:BastionRecordValueWarned = @{} }
+    $text = ("Bastion did not use part of its {0}: {1}. It holds a value Bastion never writes, so that part is skipped and nothing is changed for it. The rest of the record is used." -f $Record, $What)
+    if ($script:BastionRecordValueWarned.ContainsKey($text)) {
+        Write-Log $text -Level Warning -NoConsole
+        return
+    }
+    $script:BastionRecordValueWarned[$text] = $true
+    Write-Status $text "Warn"
+}
+
+function Test-BastionIpAddressText {
+    <#
+    .SYNOPSIS
+      True for a plain IPv4 (four numbers 0-255) or IPv6 address, nothing else.
+    .DESCRIPTION
+      WHY: [IPAddress]::TryParse alone also accepts "1" (0.0.0.1) and other short forms.
+    #>
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $t = $Text.Trim()
+    $ip = $null
+    if ($t -match '^\d{1,3}(\.\d{1,3}){3}$') {
+        foreach ($part in $t.Split('.')) { if ([int]$part -gt 255) { return $false } }
+        return [System.Net.IPAddress]::TryParse($t, [ref]$ip)
+    }
+    if ($t -match '^[0-9A-Fa-f:.]+$' -and $t.Contains(':')) {
+        return [System.Net.IPAddress]::TryParse($t, [ref]$ip)
+    }
+    return $false
+}
+
+function Test-BastionDohTemplateText {
+    <#
+    .SYNOPSIS
+      True for a DNS-over-HTTPS template Windows could have had: an absolute https address
+      with no user name, spaces, quotes or control characters (an optional {?dns} at the end).
+    #>
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $false }
+    $t = $Text.Trim()
+    if ($t.EndsWith('{?dns}')) { $t = $t.Substring(0, $t.Length - 6) }
+    if ($t -match '[\s\x00-\x1F\x7F"<>^`{|}\\]') { return $false }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($t, [System.UriKind]::Absolute, [ref]$uri)) { return $false }
+    if ($uri.Scheme -ne [System.Uri]::UriSchemeHttps) { return $false }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) { return $false }
+    return $true
+}
+
+function Get-BastionKnownUndoServiceNames {
+    <#
+    .SYNOPSIS
+      Service names Apply may record (HighRiskServices and XboxGaming lists), lower case.
+    #>
+    $names = @{}
+    foreach ($n in @($script:HighRiskServiceList) + @($script:XboxServiceList)) { if ($n) { $names[([string]$n).ToLowerInvariant()] = $true } }
+    return $names
+}
+
+function Repair-BastionUndoRecordValues {
+    <#
+    .SYNOPSIS
+      Drop every part of a parsed undo record whose values Bastion would never write.
+    .DESCRIPTION
+      WHAT: Services: name from Bastion's own lists, start type Automatic, AutomaticDelayedStart,
+            Manual, Disabled, Boot, System or empty. Firewall groups and per-group rule records:
+            group names from $script:FirewallGroups only. Firewall profiles: name Domain, Private
+            or Public; Enabled True, False or NotConfigured; default inbound and outbound Block,
+            Allow or NotConfigured. DNS and Remote Desktop are encrypted: they are checked when
+            they are opened (Get-BastionDnsSnapshotFromUndo, Get-BastionRdpHostPriorFromUndo).
+      WHY: Defence in depth behind Test-BastionRecordFileTrusted: Undo hands these values to
+            Set-Service and Set-NetFirewallProfile.
+      RETURN: The same object, with invalid entries removed. Each removal is shown once.
+    #>
+    param($UndoData)
+    if ($null -eq $UndoData) { return $null }
+    $known = Get-BastionKnownUndoServiceNames
+    if ($UndoData.PSObject.Properties["DisabledServices"]) {
+        $keep = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($UndoData.DisabledServices)) {
+            if ($null -eq $e) { continue }
+            $n = ""; $o = ""
+            try { $n = [string]$e.Name } catch {}
+            try { $o = [string]$e.Original } catch {}
+            if (-not $known.ContainsKey($n.ToLowerInvariant())) { Write-BastionRecordValueWarning -What ("service '{0}'" -f $n); continue }
+            if ($o -and $o -notin @("Automatic", "AutomaticDelayedStart", "Manual", "Disabled", "Boot", "System")) { Write-BastionRecordValueWarning -What ("service {0} start type '{1}'" -f $n, $o); continue }
+            [void]$keep.Add($e)
+        }
+        $UndoData.DisabledServices = @($keep)
+    }
+    $groupOk = @{}
+    foreach ($g in @($script:FirewallGroups)) { $groupOk[([string]$g).ToLowerInvariant()] = $true }
+    if ($UndoData.PSObject.Properties["FirewallGroups"]) {
+        $keep = [System.Collections.Generic.List[object]]::new()
+        foreach ($g in @($UndoData.FirewallGroups)) {
+            if ([string]::IsNullOrWhiteSpace([string]$g)) { continue }
+            if (-not $groupOk.ContainsKey(([string]$g).ToLowerInvariant())) { Write-BastionRecordValueWarning -What ("firewall group '{0}'" -f $g); continue }
+            [void]$keep.Add([string]$g)
+        }
+        $UndoData.FirewallGroups = @($keep)
+    }
+    if ($UndoData.PSObject.Properties["FirewallRulePriors"]) {
+        $keep = [System.Collections.Generic.List[object]]::new()
+        foreach ($r in @($UndoData.FirewallRulePriors)) {
+            if ($null -eq $r) { continue }
+            $g = ""
+            try { $g = [string]$r.Group } catch {}
+            if (-not $groupOk.ContainsKey($g.ToLowerInvariant())) { continue }
+            [void]$keep.Add($r)
+        }
+        $UndoData.FirewallRulePriors = @($keep)
+    }
+    if ($UndoData.PSObject.Properties["FirewallProfilePriors"]) {
+        $keep = [System.Collections.Generic.List[object]]::new()
+        foreach ($p in @($UndoData.FirewallProfilePriors)) {
+            if ($null -eq $p) { continue }
+            $n = ""; $en = ""; $in = ""; $out = ""
+            try { $n = [string]$p.Name; $en = [string]$p.Enabled; $in = [string]$p.DefaultInboundAction; $out = [string]$p.DefaultOutboundAction } catch {}
+            $ok = ($n -in @("Domain", "Private", "Public")) -and ($en -in @("True", "False", "NotConfigured")) -and
+                ($in -in @("Block", "Allow", "NotConfigured")) -and ($out -in @("Block", "Allow", "NotConfigured"))
+            if (-not $ok) { Write-BastionRecordValueWarning -What ("firewall profile '{0}' (on: '{1}', inbound: '{2}', outbound: '{3}')" -f $n, $en, $in, $out); continue }
+            [void]$keep.Add($p)
+        }
+        $UndoData.FirewallProfilePriors = @($keep)
+    }
+    return $UndoData
+}
+
+function Read-BastionUndoRecordState {
+    <#
+    .SYNOPSIS
+      Get-BastionJsonFileState for Bastion-LastApply.json, with every value checked.
+    .RETURN
+      Same shape as Get-BastionJsonFileState; when State is Ok, Data went through
+      Repair-BastionUndoRecordValues.
+    #>
+    $st = Get-BastionJsonFileState -Path $script:undoFile
+    if ($st.State -eq "Ok") { $st.Data = Repair-BastionUndoRecordValues -UndoData $st.Data }
+    return $st
+}
+
+function Repair-BastionDnsSnapshotValues {
+    <#
+    .SYNOPSIS
+      Drop DNS snapshot rows or DNS-over-HTTPS entries Bastion would never write.
+    .DESCRIPTION
+      WHAT: A row is kept only when every server is a plain IP address. A DoH entry is kept
+            only when its server is an IP address, its template is an https address
+            (Test-BastionDohTemplateText) and its flags are a small number.
+      RETURN: The snapshot with invalid parts removed (each removal shown once), or $null.
+    #>
+    param($Snapshot)
+    if ($null -eq $Snapshot) { return $null }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($row in @($Snapshot.Adapters)) {
+        if ($null -eq $row) { continue }
+        $name = ""
+        try { $name = [string]$row.Name } catch {}
+        $servers = @()
+        try {
+            if ($null -eq $row.Servers) { $servers = @() }
+            elseif ($row.Servers -is [string]) { $servers = @([string]$row.Servers) }
+            else { $servers = @($row.Servers | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
+        } catch { $servers = @() }
+        # Name and InterfaceGuid only pick the live adapter; Windows gets the live adapter's own
+        # index and GUID, never the recorded ones. The servers are what Windows is given.
+        $bad = @($servers | Where-Object { -not (Test-BastionIpAddressText -Text $_) })
+        if ($bad.Count -gt 0) {
+            Write-BastionRecordValueWarning -What ("DNS for adapter '{0}'" -f $name)
+            continue
+        }
+        $doh = [System.Collections.Generic.List[object]]::new()
+        $dohRemoved = $false
+        foreach ($e in @($row.DohEntries)) {
+            if ($null -eq $e) { continue }
+            $srv = ""; $tpl = ""; $flags = ""
+            try { $srv = [string]$e.Server; $tpl = [string]$e.DohTemplate; $flags = [string]$e.DohFlags } catch {}
+            $tplOk = Test-BastionDohTemplateText -Text $tpl
+            $flagsOk = [string]::IsNullOrWhiteSpace($flags) -or ($flags -match '^\d{1,3}$')
+            if ((Test-BastionIpAddressText -Text $srv) -and $tplOk -and $flagsOk) { [void]$doh.Add($e) } else { $dohRemoved = $true }
+        }
+        if ($dohRemoved) { Write-BastionRecordValueWarning -What ("encrypted DNS (DNS-over-HTTPS) for adapter '{0}'" -f $name) }
+        if ($row.PSObject.Properties["DohEntries"]) { $row.DohEntries = @($doh) }
+        [void]$rows.Add($row)
+    }
+    $Snapshot.Adapters = @($rows)
+    return $Snapshot
 }
 
 function Get-BastionRetiredRecordPath {
@@ -1446,7 +1899,7 @@ function Test-BastionApplyUndoReady {
             before it changes anything, because Undo could not reverse it.
       RETURN: @{ Ok = [bool]; Message = [string] or $null }.
     #>
-    $st = Get-BastionJsonFileState -Path $script:undoFile
+    $st = Read-BastionUndoRecordState
     if ($st.State -eq "Ok") {
         # 16.0.1 and earlier never retired the record after Undo. When none of the services it
         # lists is turned off now, that Undo most likely ran: set the record aside so this Apply
@@ -1478,12 +1931,13 @@ function Test-BastionApplyUndoReady {
         }
         return @{ Ok = $true; Message = $null }
     }
-    if ($st.State -ne "Unreadable") { return @{ Ok = $true; Message = $null } }
-    $aside = Backup-BastionUnreadableFile -Path $script:undoFile
+    if ($st.State -notin @("Unreadable", "Untrusted")) { return @{ Ok = $true; Message = $null } }
+    $problem = Get-BastionRecordProblemText -FileState $st
+    $aside = Backup-BastionUnreadableFile -Path $script:undoFile -Tag $(if ($st.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
     if ($aside) {
-        return @{ Ok = $true; Message = ("Bastion's earlier undo record could not be read ({0}). It was moved to {1} for support. The new undo record will cover this Apply only; for settings from before earlier Applies, use System Restore." -f $st.Detail, (Split-Path -Leaf $aside)) }
+        return @{ Ok = $true; Message = ("Bastion's earlier undo record {0}. It was moved to {1} for support. The new undo record will cover this Apply only; for settings from before earlier Applies, use System Restore." -f $problem, (Split-Path -Leaf $aside)) }
     }
-    return @{ Ok = $false; Message = ("Apply did not start. Nothing was changed. Bastion's undo record ({0}) could not be read ({1}) and could not be moved aside, so Bastion could not record how to undo this Apply. Move that file out of the folder (for example to your Desktop), then run Apply again." -f $script:undoFile, $st.Detail) }
+    return @{ Ok = $false; Message = ("Apply did not start. Nothing was changed. Bastion's undo record ({0}) {1}, and it could not be moved aside, so Bastion could not record how to undo this Apply. Move that file out of the folder (for example to your Desktop), then run Apply again." -f $script:undoFile, $problem) }
 }
 
 function Get-LastApplyInfo {

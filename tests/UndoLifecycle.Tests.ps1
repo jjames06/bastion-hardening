@@ -165,25 +165,25 @@ Describe "Complete-BastionCveUndoRecord" {
     BeforeEach { Clear-TestDataFiles }
 
     It "retires a fully reverted CVE record and a later batch records fresh priors" {
-        $item = [PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = @{ Path = "HKLM:\X"; Name = "UseLogonCredential"; Prior = 1 } }
+        $item = [PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; Name = "UseLogonCredential"; Prior = 1 } }
         Save-BastionCveUndo -Batch @($item) | Should -BeTrue
         $r = Complete-BastionCveUndoRecord -RemainingItems @()
         $r.Ok | Should -BeTrue
         Test-Path -LiteralPath $script:cveUndoFile | Should -BeFalse
         (Get-TestSiblings "Bastion-CveUndo.undone-*.json").Count | Should -Be 1
-        $later = [PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = @{ Path = "HKLM:\X"; Name = "UseLogonCredential"; Prior = 0 } }
+        $later = [PSCustomObject]@{ Id = "WDIGEST"; Kind = "RegDword"; Data = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; Name = "UseLogonCredential"; Prior = 0 } }
         Save-BastionCveUndo -Batch @($later) | Should -BeTrue
         @((Get-BastionCveUndo).Items)[0].Data.Prior | Should -Be 0 -Because "the user's value after the first revert is the new prior"
     }
 
     It "keeps only the items that did not revert, DPAPI-only" {
-        $a = [PSCustomObject]@{ Id = "A"; Kind = "RegDword"; Data = @{ Path = "HKLM:\A"; Name = "a"; Prior = 1 } }
-        $b = [PSCustomObject]@{ Id = "B"; Kind = "RegDword"; Data = @{ Path = "HKLM:\B-MARKER"; Name = "b"; Prior = 2 } }
+        $a = [PSCustomObject]@{ Id = "A"; Kind = "RegDword"; Data = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"; Name = "UseLogonCredential"; Prior = 1 } }
+        $b = [PSCustomObject]@{ Id = "B-MARKER"; Kind = "RegDword"; Data = @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"; Name = "DisableCompression"; Prior = 2 } }
         Save-BastionCveUndo -Batch @($a, $b) | Should -BeTrue
         (Complete-BastionCveUndoRecord -RemainingItems @($b)).Ok | Should -BeTrue
         $items = @((Get-BastionCveUndo).Items)
         $items.Count | Should -Be 1
-        $items[0].Id | Should -Be "B"
+        $items[0].Id | Should -Be "B-MARKER"
         Get-Content -LiteralPath $script:cveUndoFile -Raw | Should -Not -Match "B-MARKER"
     }
 }
