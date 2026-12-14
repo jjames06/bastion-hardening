@@ -89,14 +89,14 @@ function Show-BastionUndoPreview {
         Write-Host "    Windows Firewall settings for each network type" -ForegroundColor White
     }
     $hasDns = $false
-    try { $hasDns = [bool]$UndoData.DnsSnapshotProtected -or [bool]$UndoData.DnsSnapshot } catch {}
+    if ($UndoData.PSObject.Properties['DnsSnapshotProtected'] -or $UndoData.PSObject.Properties['DnsSnapshot']) { $hasDns = [bool]$UndoData.DnsSnapshotProtected -or [bool]$UndoData.DnsSnapshot }
     if ($hasDns) { $any = $true; Write-Host "    DNS servers of your network adapters" -ForegroundColor White }
     $hasRdp = $false
-    try { $hasRdp = [bool]$UndoData.RdpHostPriorProtected -or [bool]$UndoData.RdpHostPrior } catch {}
+    if ($UndoData.PSObject.Properties['RdpHostPriorProtected'] -or $UndoData.PSObject.Properties['RdpHostPrior']) { $hasRdp = [bool]$UndoData.RdpHostPriorProtected -or [bool]$UndoData.RdpHostPrior }
     if ($hasRdp) { $any = $true; Write-Host "    Remote Desktop on this PC (allowed or not, and its service)" -ForegroundColor White }
     if (-not $any) { Write-Host "    (nothing Bastion can put back automatically)" -ForegroundColor DarkGray }
     $ts = ""
-    try { $ts = [string]$UndoData.Timestamp } catch {}
+    if ($UndoData.PSObject.Properties['Timestamp']) { $ts = [string]$UndoData.Timestamp }
     if ($ts) { Write-Host ("  Recorded: {0}. If you changed any of these yourself since then, Undo changes them back." -f $ts) -ForegroundColor DarkGray }
 }
 
