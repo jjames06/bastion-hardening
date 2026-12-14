@@ -176,3 +176,83 @@ Describe "Bastion-Config.json save and load" {
         $script:ConfigLoaded | Should -BeFalse
     }
 }
+
+Describe "Data folder lockdown runs once per folder per session" {
+    # Write-Log calls Ensure-BastionPaths on every line, and Ensure-BastionPaths locks the data
+    # folder. 16.0.2 drafts read and rewrote the folder ACL (Get-Acl + Set-Acl) on every log line.
+    # The lockdown must still happen: the first time a folder is used, and again if the folder is
+    # deleted and Bastion creates it anew.
+    BeforeAll {
+        Mock Write-EventLog { }
+        Mock New-EventLog { }
+        function Use-FreshDataFolder {
+            param([string]$Name)
+            $p = Join-Path (Join-Path $TestDrive $Name) "Bastion"
+            Set-BastionTestDataDirectory -Path $p
+            return $p
+        }
+    }
+
+    AfterAll {
+        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+    }
+
+    It "locks a data folder once, however many lines are logged" {
+        $dir = Use-FreshDataFolder -Name "acl-once"
+        1..5 | ForEach-Object { Write-Log ("acl-once line {0}" -f $_) -NoConsole }
+        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
+        @(Select-String -LiteralPath $script:logFile -Pattern "acl-once line").Count | Should -Be 5
+    }
+
+    It "asks for SYSTEM and Administrators only, protected from inheritance, inherited by new files" {
+        $dir = Use-FreshDataFolder -Name "acl-shape"
+        Write-Log "acl-shape line" -NoConsole
+        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter {
+            if ($LiteralPath -ne $dir) { return $false }
+            if (-not $AclObject.AreAccessRulesProtected) { return $false }
+            $rules = @($AclObject.GetAccessRules($true, $false, [System.Security.Principal.NTAccount]))
+            $ids = @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object)
+            $inheritOk = @($rules | Where-Object {
+                    $_.InheritanceFlags -ne ([System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit) -or
+                    $_.AccessControlType -ne "Allow" -or $_.FileSystemRights -ne "FullControl" }).Count -eq 0
+            ($ids -join ",") -eq "BUILTIN\Administrators,NT AUTHORITY\SYSTEM" -and $inheritOk
+        }
+    }
+
+    It "locks each different data folder once" {
+        $a = Use-FreshDataFolder -Name "acl-a"
+        Write-Log "a1" -NoConsole
+        $b = Use-FreshDataFolder -Name "acl-b"
+        Write-Log "b1" -NoConsole
+        Write-Log "b2" -NoConsole
+        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $a }
+        Should -Invoke Set-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $b }
+    }
+
+    It "locks the folder again when it was deleted and Bastion creates it anew" {
+        $dir = Use-FreshDataFolder -Name "acl-recreate"
+        Write-Log "before delete" -NoConsole
+        Remove-Item -LiteralPath $dir -Recurse -Force
+        # Ensure-BastionPaths re-resolves a missing folder; keep it on the same TestDrive path.
+        Mock Resolve-BastionLogDirectory { $dir }
+        Write-Log "after delete" -NoConsole
+        Write-Log "after delete 2" -NoConsole
+        Test-Path -LiteralPath $dir -PathType Container | Should -BeTrue
+        Should -Invoke Set-Acl -Times 2 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
+    }
+
+    It "reports a failed lockdown once, in plain words, and does not retry on every line" {
+        $dir = Use-FreshDataFolder -Name "acl-fail"
+        Mock Get-Acl { throw "Access is denied (test)" } -ParameterFilter { $LiteralPath -eq $dir }
+        1..4 | ForEach-Object { Write-Log ("acl-fail line {0}" -f $_) -NoConsole }
+        Should -Invoke Get-Acl -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
+        Should -Invoke Set-Acl -Times 0 -Exactly -ParameterFilter { $LiteralPath -eq $dir }
+        $notes = @(Select-String -LiteralPath $script:logFile -Pattern "could not restrict the Bastion data folder")
+        $notes.Count | Should -Be 1
+        $notes[0].Line | Should -Match "Access is denied \(test\)"
+    }
+
+    It "made no system change outside TestDrive" {
+        Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog") -Scope Describe
+    }
+}
