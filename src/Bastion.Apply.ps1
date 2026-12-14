@@ -1777,10 +1777,10 @@ function Invoke-ApplyHardening {
                             $loc = Join-Path $check.Path $appName
                             try {
                                 if (-not (Test-Path -LiteralPath $check.Path)) {
-                                    New-Item -ItemType Directory -Path $check.Path -Force -ErrorAction Stop | Out-Null
+                                    New-BastionInstallRootFolder -Path $check.Path
                                 }
                             } catch {
-                                Write-Status ("Could not create {0}; using default location" -f $check.Path) "Warn"
+                                Write-Status ("Could not create {0} ({1}); {2} uses its default location." -f $check.Path, $_.Exception.Message, $appName) "Warn"
                                 $loc = $null
                             }
                         }

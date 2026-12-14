@@ -26,6 +26,11 @@ AfterAll {
 }
 
 Describe "Test-SafeInstallRoot" {
+    BeforeAll {
+        # The folder checks read the real disk; they have their own tests below.
+        Mock Get-BastionInstallPathProblem { $null }
+    }
+
     It "accepts <Path> and normalises it to <Expected>" -ForEach @(
         @{ Path = "D:\Apps"; Expected = "D:\Apps" }
         @{ Path = "D:\Apps\"; Expected = "D:\Apps" }
@@ -83,6 +88,155 @@ Describe "Test-SafeInstallRoot" {
     }
 }
 
+Describe "Install folders a standard account could change are refused (review 2, S7)" {
+    Context "C:\Users\Public and the folder checks, through Test-SafeInstallRoot" {
+        BeforeAll { Mock Get-BastionInstallPathProblem { $null } }
+
+        It "refuses <Path>" -ForEach @(
+            @{ Path = "C:\Users\Public" }
+            @{ Path = "C:\Users\Public\Apps" }
+            @{ Path = "c:\USERS\public\Documents\x" }
+        ) {
+            $r = Test-SafeInstallRoot -Path $Path -AllowedVolumes $script:Volumes
+            $r.Ok | Should -BeFalse
+            $r.Reason | Should -Match "C:\\Users\\Public, which every account on this PC can change"
+            $r.Reason | Should -Match "BastionApps"
+        }
+
+        It "passes on the reason from the folder check and does not accept the path" {
+            Mock Get-BastionInstallPathProblem { "Authenticated Users can change the folder D:\Apps (test)" }
+            $r = Test-SafeInstallRoot -Path "D:\Apps" -AllowedVolumes $script:Volumes
+            $r.Ok | Should -BeFalse
+            $r.Path | Should -BeNullOrEmpty
+            $r.Reason | Should -Be "Authenticated Users can change the folder D:\Apps (test)"
+        }
+    }
+
+    Context "Get-BastionInstallPathProblem (folders mocked)" {
+        BeforeEach {
+            $script:Exists = @("D:\", "D:\Apps", "D:\Apps\Tools")
+            $script:Facts = @{}
+            $script:Masks = @{}
+            $script:Reparse = @()
+            Mock Get-BastionElevatedUserSid { "S-1-5-21-9-9-9-500" }
+            Mock Test-Path { $script:Exists -contains $LiteralPath }
+            Mock Get-Item {
+                $a = [System.IO.FileAttributes]::Directory
+                if ($script:Reparse -contains $LiteralPath) { $a = $a -bor [System.IO.FileAttributes]::ReparsePoint }
+                [PSCustomObject]@{ Attributes = $a; PSIsContainer = $true }
+            }
+            Mock Get-BastionFileAclFacts {
+                $script:Masks[$Path] = $WriteMask
+                if ($script:Facts.ContainsKey($Path)) { return $script:Facts[$Path] }
+                [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() }
+            }
+        }
+
+        It "accepts folders only administrators can change" {
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -BeNullOrEmpty
+        }
+
+        It "accepts a folder the administrator running Bastion owns" {
+            $script:Facts["D:\Apps"] = [PSCustomObject]@{ OwnerSid = "S-1-5-21-9-9-9-500"; Writers = @() }
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -BeNullOrEmpty
+        }
+
+        It "refuses a folder a standard account owns, naming the folder and what to choose" {
+            $script:Facts["D:\Apps"] = [PSCustomObject]@{ OwnerSid = "S-1-5-21-1-2-3-1001"; Writers = @() }
+            $r = Get-BastionInstallPathProblem -Path "D:\Apps\Tools"
+            $r | Should -Match ([regex]::Escape("the folder D:\Apps is owned by"))
+            $r | Should -Match "standard account"
+            $r | Should -Match ([regex]::Escape("D:\BastionApps"))
+            $r | Should -Match "0 for the vendor default"
+        }
+
+        It "refuses a folder other accounts can change (inherited Authenticated Users Modify)" {
+            $script:Facts["D:\Apps\Tools"] = [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @("S-1-5-11") }
+            $r = Get-BastionInstallPathProblem -Path "D:\Apps\Tools"
+            $r | Should -Match ([regex]::Escape("can change the folder D:\Apps\Tools, so a standard account could swap the programs in it"))
+        }
+
+        It "refuses a link (junction) anywhere in the path" {
+            $script:Reparse = @("D:\Apps")
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -Match ([regex]::Escape("the folder D:\Apps is a link (junction or symbolic link)"))
+        }
+
+        It "refuses when the permissions cannot be read" {
+            Mock Get-BastionFileAclFacts { throw "access denied (test)" } -ParameterFilter { $Path -eq "D:\Apps" }
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -Match ([regex]::Escape("could not read who can change the folder D:\Apps (access denied (test))"))
+        }
+
+        It "does not count 'create folders' on the drive root, and checks only folders that exist" {
+            $script:Exists = @("D:\")
+            Get-BastionInstallPathProblem -Path "D:\New\Apps" | Should -BeNullOrEmpty
+            ($script:Masks["D:\"] -band 0x4) | Should -Be 0
+            ($script:Masks["D:\"] -band 0x2) | Should -Be 2
+            $script:Masks.ContainsKey("D:\New") | Should -BeFalse
+        }
+
+        It "counts 'create folders' and 'delete' on every folder below the root" {
+            Get-BastionInstallPathProblem -Path "D:\Apps" | Should -BeNullOrEmpty
+            ($script:Masks["D:\Apps"] -band 0x4) | Should -Be 4
+            ($script:Masks["D:\Apps"] -band 0x10000) | Should -Be 0x10000
+            ($script:Masks["D:\Apps"] -band 0x40) | Should -Be 0x40
+        }
+    }
+
+    Context "A real junction in TestDrive (cleanup never follows it)" {
+        BeforeAll {
+            $script:JTarget = Join-Path $TestDrive "jtarget"
+            New-Item -ItemType Directory -Path $script:JTarget -Force | Out-Null
+            New-Item -ItemType File -Path (Join-Path $script:JTarget "sentinel.txt") -Force | Out-Null
+            $script:JLink = Join-Path $TestDrive "jlink"
+            New-Item -ItemType Junction -Path $script:JLink -Value $script:JTarget | Out-Null
+        }
+        AfterAll {
+            # Remove the link itself only: Directory.Delete on a junction deletes the reparse
+            # point, never what it points to.
+            if (Test-Path -LiteralPath $script:JLink) { [System.IO.Directory]::Delete($script:JLink, $false) }
+        }
+
+        It "is refused as a link (only the reparse check runs for real)" {
+            Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+            $r = Get-BastionInstallPathProblem -Path (Join-Path $script:JLink "Apps")
+            $r | Should -Match ([regex]::Escape(("the folder {0} is a link" -f $script:JLink)))
+        }
+
+        It "a plain folder next to it is accepted" {
+            Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+            Get-BastionInstallPathProblem -Path (Join-Path $script:JTarget "Apps") | Should -BeNullOrEmpty
+        }
+
+        It "removing the link leaves the target and its file in place" {
+            [System.IO.Directory]::Delete($script:JLink, $false)
+            Test-Path -LiteralPath $script:JLink | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $script:JTarget "sentinel.txt") | Should -BeTrue
+        }
+    }
+
+    Context "New-BastionInstallRootFolder" {
+        It "creates the folder with Program Files style permissions (nothing inherited)" {
+            $script:SetAclSeen = $null
+            Mock Set-Acl { $script:SetAclSeen = $AclObject }
+            $p = Join-Path $TestDrive "NewRoot"
+            New-BastionInstallRootFolder -Path $p
+            Test-Path -LiteralPath $p | Should -BeTrue
+            $script:SetAclSeen | Should -Not -BeNullOrEmpty
+            $script:SetAclSeen.AreAccessRulesProtected | Should -BeTrue
+            $rules = @($script:SetAclSeen.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+            @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) | Should -Be @("S-1-5-18", "S-1-5-32-544", "S-1-5-32-545")
+            ([string]@($rules | Where-Object { $_.IdentityReference.Value -eq "S-1-5-32-545" })[0].FileSystemRights) | Should -Match "ReadAndExecute"
+            $script:SetAclSeen.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
+        }
+
+        It "removes the new folder again and says so when the permissions cannot be set" {
+            Mock Set-Acl { throw "denied (test)" }
+            $p = Join-Path $TestDrive "NewRoot2"
+            { New-BastionInstallRootFolder -Path $p } | Should -Throw "*could not lock the permissions of the new folder*denied (test)*"
+            Test-Path -LiteralPath $p | Should -BeFalse
+        }
+    }
+}
 Describe "Test-CatalogPackageId (catalog-only winget)" {
     BeforeAll {
         $script:WingetApp = $null

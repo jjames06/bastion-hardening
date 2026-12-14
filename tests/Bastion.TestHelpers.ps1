@@ -119,6 +119,7 @@ $script:BastionReviewedStaticCalls = @{
     "[System.Net.IPAddress]::TryParse"                        = "pure"
     "[System.IO.File]::Replace"                               = "Write-BastionRecordFileAtomic only: swaps a temporary file into a record path in the Bastion data folder (TestDrive in tests)"
     "[System.IO.File]::Move"                                  = "Write-BastionRecordFileAtomic only: same folder as above, temporary file to record, or backup name back to record after a failed Replace"
+    "[System.Security.Principal.WindowsIdentity]::GetCurrent" = "read: the account running Bastion (Get-BastionElevatedUserSid)"
     "[System.Security.Cryptography.ProtectedData]::Protect"   = "DPAPI CurrentUser, in memory"
     "[System.Security.Cryptography.ProtectedData]::Unprotect" = "DPAPI CurrentUser, in memory"
     "[System.Uri]::TryCreate"                                 = "pure"

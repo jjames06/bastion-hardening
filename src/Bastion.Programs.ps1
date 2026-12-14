@@ -253,7 +253,8 @@ function Test-SafeInstallRoot {
         Before storing custom install roots and before passing --location to winget.
 
       Side effects:
-        None (path string checks + GetFullPath).
+        None. Path string checks + GetFullPath, then Get-BastionInstallPathProblem reads
+        (Get-Item, Get-Acl) the folder and each parent that exists.
 
       Undo implications:
         None.
@@ -264,9 +265,13 @@ function Test-SafeInstallRoot {
         or space (Windows drops them, so "C:\Windows \Temp" is C:\Windows\Temp), and 8.3
         short names with ~N (C:\PROGRA~1\WINDOW~1 is a protected folder in disguise).
 
+      16.0.2 (review 2, S7): refuses C:\Users\Public, any link (junction or symbolic link) in
+        the path, and any existing folder a standard account owns or can change.
+
       Honesty:
-        Safety is path-shape + local volume only. It does not prove the folder is empty
-        or owned by the user. Some winget packages ignore --location entirely.
+        It does not prove the folder is empty, and a folder that does not exist yet is
+        only checked by name (Bastion creates it locked). Some winget packages ignore
+        --location entirely.
     #>
     param([string]$Path, [object[]]$AllowedVolumes)
     if ([string]::IsNullOrWhiteSpace($Path)) {
@@ -333,7 +338,147 @@ function Test-SafeInstallRoot {
             return [PSCustomObject]@{ Ok = $false; Reason = ("Blocked system path ({0})" -f $frag); Path = $null }
         }
     }
+    # C:\Users\Public: every account on this PC can change it (16.0.2 review 2, S7).
+    $publicRoots = @()
+    if ($env:PUBLIC) { $publicRoots += $env:PUBLIC.TrimEnd('\') }
+    $underPublic = ($fullNorm -match '^[A-Za-z]:\\Users\\Public(\\|$)')
+    foreach ($pr in $publicRoots) {
+        if ($fullNorm.Equals($pr, [StringComparison]::OrdinalIgnoreCase) -or
+            $fullNorm.StartsWith($pr + '\', [StringComparison]::OrdinalIgnoreCase)) { $underPublic = $true }
+    }
+    if ($underPublic) {
+        return [PSCustomObject]@{ Ok = $false; Reason = ("{0} is inside C:\Users\Public, which every account on this PC can change; choose a folder such as {1}BastionApps, or 0 for the vendor default" -f $fullNorm, $fullNorm.Substring(0, 3)); Path = $null }
+    }
+    $problem = Get-BastionInstallPathProblem -Path $fullNorm
+    if ($problem) {
+        return [PSCustomObject]@{ Ok = $false; Reason = $problem; Path = $null }
+    }
     return [PSCustomObject]@{ Ok = $true; Reason = "OK"; Path = $fullNorm }
+}
+
+function Get-BastionElevatedUserSid {
+    <#
+    .SYNOPSIS
+      The SID of the account running Bastion when it runs as administrator, else $null.
+    .DESCRIPTION
+      WHY: A folder the owner made as themselves (for example D:\Games) is owned by their own
+            account, not by the Administrators group. Bastion runs only as administrator, so
+            that account is an administrator and is not a "standard account" for the checks below.
+    #>
+    try {
+        $id = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $p = New-Object System.Security.Principal.WindowsPrincipal($id)
+        if ($p.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) { return [string]$id.User.Value }
+    } catch {}
+    return $null
+}
+
+function Get-BastionInstallPathProblem {
+    <#
+    .SYNOPSIS
+      Why Bastion must not install apps into this folder, or $null when it may.
+    .DESCRIPTION
+      WHAT: Walks the folder and each parent that exists, drive root first (read only:
+            Get-Item and Get-Acl). Refuses when one of them:
+              - is a link (junction or symbolic link, any reparse point): the install would
+                land wherever the link points, which a standard account may have set up;
+              - is a file, not a folder;
+              - is owned by an account other than Administrators, SYSTEM, TrustedInstaller or
+                the administrator running Bastion;
+              - lets any other account create, change or delete files or folders in it, or
+                change its permissions (Allow rules for write or append data, delete,
+                delete child, change permissions, take ownership, generic write or all).
+            On the drive root itself "create folders" is not counted: Windows gives that to
+            Authenticated Users on every drive, and a new folder there is checked on its own.
+            Folders that do not exist yet are not checked; Bastion creates the install folder
+            itself with locked permissions (New-BastionInstallRootFolder).
+      WHY: Apps are installed by an administrator. If a standard account can change the
+            folder, it can swap a program file, and the next time an administrator starts that
+            program the standard account's code runs as administrator (16.0.2 review 2, S7).
+      RETURN: [string] reason (plain words, names the folder and what to choose instead) or
+            $null. A folder whose permissions cannot be read is refused.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $full = $Path.TrimEnd('\')
+    if ($full -notmatch '^[A-Za-z]:') { return ("{0} is not a folder on a drive of this PC" -f $Path) }
+    $drive = $full.Substring(0, 2)
+    $instead = ("choose a folder that only administrators can change, such as {0}\BastionApps (a new folder Bastion creates), or 0 for the vendor default" -f $drive)
+    $parts = @($full.Substring(2) -split '\\' | Where-Object { $_ })
+    $chain = [System.Collections.Generic.List[string]]::new()
+    [void]$chain.Add($drive + '\')
+    $acc = $drive
+    foreach ($seg in $parts) { $acc = $acc + '\' + $seg; [void]$chain.Add($acc) }
+    $me = Get-BastionElevatedUserSid
+    $trusted = @(); if ($me) { $trusted = @($me) }
+    # Write data, append data (create folders), delete child, delete, change permissions,
+    # take ownership, generic write, generic all.
+    $folderMask = [int64](0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    $rootMask = [int64]($folderMask -band (-bnot [int64]0x4) -band (-bnot [int64]0x10000))
+    for ($i = 0; $i -lt $chain.Count; $i++) {
+        $p = $chain[$i]
+        if (-not (Test-Path -LiteralPath $p)) { break }
+        try {
+            $item = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+        } catch {
+            return ("Bastion could not check the folder {0} ({1}); {2}" -f $p, $_.Exception.Message, $instead)
+        }
+        if ($i -gt 0 -and ([int]$item.Attributes -band [int][System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            return ("the folder {0} is a link (junction or symbolic link) to another place, so apps would not go where it says; {1}" -f $p, $instead)
+        }
+        if (-not $item.PSIsContainer) {
+            return ("{0} is a file, not a folder; {1}" -f $p, $instead)
+        }
+        $mask = $(if ($i -eq 0) { $rootMask } else { $folderMask })
+        try {
+            $facts = Get-BastionFileAclFacts -Path $p -WriteMask $mask -TrustedSids $trusted
+        } catch {
+            return ("Bastion could not read who can change the folder {0} ({1}); {2}" -f $p, $_.Exception.Message, $instead)
+        }
+        $owner = [string]$facts.OwnerSid
+        if ($i -gt 0 -and ([string]::IsNullOrWhiteSpace($owner) -or (@($script:BastionTrustedRecordSids) + $trusted) -notcontains $owner)) {
+            return ("the folder {0} is owned by {1}, a standard account, which could change the programs in it; {2}" -f $p, (Get-BastionAccountLabel -Sid $owner), $instead)
+        }
+        $writers = @($facts.Writers | Where-Object { $_ -and $_ -ne "S-1-3-0" })
+        if ($writers.Count -gt 0) {
+            $names = @($writers | ForEach-Object { Get-BastionAccountLabel -Sid ([string]$_) }) -join ", "
+            return ("{0} can change the folder {1}, so a standard account could swap the programs in it; {2}" -f $names, $p, $instead)
+        }
+    }
+    return $null
+}
+
+function New-BastionInstallRootFolder {
+    <#
+    .SYNOPSIS
+      Create an install folder that only administrators can change.
+    .DESCRIPTION
+      WHAT: New-Item, then the permissions of Program Files: Administrators and SYSTEM full
+            control, Users read and run, nothing inherited from the drive (which would give
+            Authenticated Users "Modify").
+      WHY: A folder made with the drive's inherited permissions can be changed by any
+            account, and Get-BastionInstallPathProblem then refuses it next time (16.0.2 review 2, S7).
+      FAILURE: Throws. If the permissions cannot be set the new, empty folder is removed again.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    New-Item -ItemType Directory -Path $Path -Force -ErrorAction Stop | Out-Null
+    try {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($r in @($acl.Access)) { try { [void]$acl.RemoveAccessRule($r) } catch {} }
+        $inherit = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"
+        $none = [System.Security.AccessControl.PropagationFlags]::None
+        foreach ($sid in @(Get-BastionLockdownSids)) {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", $inherit, $none, "Allow")))
+        }
+        $users = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, "ReadAndExecute", $inherit, $none, "Allow")))
+        $acl.SetOwner((Get-BastionLockdownSids)[1])
+        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    } catch {
+        $why = $_.Exception.Message
+        try { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop } catch {}
+        throw ("Bastion could not lock the permissions of the new folder {0} ({1})" -f $Path, $why)
+    }
 }
 
 function Test-BastionInstallRootOnMissingDrive {
@@ -710,7 +855,7 @@ function Select-InstallRootFromVolumes {
     Write-Host "  Custom path rules:" -ForegroundColor Yellow
     Write-Host "    - Must start with a drive letter on this PC (examples below)" -ForegroundColor DarkGray
     Write-Host "    - Fixed internal disks only (not USB / network UNC paths)" -ForegroundColor DarkGray
-    Write-Host "    - Not under Windows, System32, or WindowsApps" -ForegroundColor DarkGray
+    Write-Host "    - Not under Windows, System32, WindowsApps or C:\Users\Public" -ForegroundColor DarkGray
     Write-Host "    - No illegal characters: < > | ? * or control chars" -ForegroundColor DarkGray
     Write-Host "  Examples:" -ForegroundColor Cyan
     foreach ($v in $vols) {

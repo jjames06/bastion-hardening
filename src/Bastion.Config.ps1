@@ -685,14 +685,19 @@ function Get-BastionFileAclFacts {
             data, append data, change permissions, take ownership, or generic write/all
             (Modify and Full control include these). Inherit-only rules do not apply to the
             file itself and are skipped. Deny rules never add rights and are skipped.
+            WriteMask (optional) replaces that list of rights, for folders (see
+            Get-BastionInstallPathProblem). TrustedSids (optional) are added to the accounts
+            that are not counted.
       RETURN: PSCustomObject @{ OwnerSid = [string] or $null; Writers = [string[]] SIDs }.
             Throws when the ACL cannot be read (the caller treats that as not trusted).
     #>
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [int64]$WriteMask = 0, [string[]]$TrustedSids = @())
     $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
     $owner = $null
     try { $owner = [string]$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = $null }
     $writeMask = [int64](0x2 -bor 0x4 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    if ($WriteMask -gt 0) { $writeMask = $WriteMask }
+    $trusted = @($script:BastionTrustedRecordSids) + @($TrustedSids | Where-Object { $_ })
     $writers = [System.Collections.Generic.List[string]]::new()
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
         if ($null -eq $rule) { continue }
@@ -702,7 +707,7 @@ function Get-BastionFileAclFacts {
         if ($rights -lt 0) { $rights = $rights + 4294967296 }
         if (($rights -band $writeMask) -eq 0) { continue }
         $sid = [string]$rule.IdentityReference.Value
-        if ($script:BastionTrustedRecordSids -contains $sid) { continue }
+        if ($trusted -contains $sid) { continue }
         if (-not $writers.Contains($sid)) { [void]$writers.Add($sid) }
     }
     return [PSCustomObject]@{ OwnerSid = $owner; Writers = @($writers) }
