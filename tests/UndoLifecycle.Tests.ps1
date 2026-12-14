@@ -395,3 +395,44 @@ Describe "A saved install choice on a drive that is not connected" {
 }
 
 # Records from 16.0 and 16.0.1 (no ApplyAccount): the owner is asked; see LegacyRecord.Tests.ps1.
+
+Describe "Recovery > Network 'Restore prior DNS now' takes the restored DNS out of the record (review 2, S2)" {
+    BeforeEach { Clear-TestDataFiles }
+
+    It "all adapters restored: the DNS part is removed, the rest is kept, a copy is kept for support" {
+        Save-UndoData (New-Rec -Services @([PSCustomObject]@{ Name = "RemoteRegistry"; Original = "Manual" }) -Dns (New-Snap "{11111111-2222-3333-4444-555555555555}" @("192.168.1.1")))
+        $r = Complete-BastionUndoRecordDnsPart -Result @{ Restored = 1; Failed = @() }
+        $r.Ok | Should -BeTrue
+        $u = Read-BastionUndoData
+        $u.DnsSnapshotProtected | Should -BeNullOrEmpty
+        $u.HasDnsSnapshot | Should -BeFalse
+        @($u.DisabledServices.Name) | Should -Be @("RemoteRegistry")
+        (Get-TestSiblings "Bastion-LastApply.undone-*.json").Count | Should -Be 1
+        (Get-ShownText) | Should -Match "took it out of the undo record"
+    }
+
+    It "some adapters failed: the record keeps only those, for this account" {
+        $snap = [ordered]@{ CapturedAt = "t"; Version = 2; Adapters = @(
+                [ordered]@{ Name = "Ethernet"; InterfaceIndex = 7; InterfaceGuid = "{11111111-2222-3333-4444-555555555555}"; Servers = @("192.168.1.1"); WasEmpty = $false; DohEntries = @() },
+                [ordered]@{ Name = "Wi-Fi"; InterfaceIndex = 9; InterfaceGuid = "{66666666-7777-8888-9999-000000000000}"; Servers = @("192.168.1.2"); WasEmpty = $false; DohEntries = @() }) }
+        Save-UndoData (New-Rec -Dns $snap)
+        $wifi = @((Get-BastionDnsSnapshotFromUndo -UndoData (Read-BastionUndoData)).Adapters | Where-Object Name -eq "Wi-Fi")[0]
+        (Complete-BastionUndoRecordDnsPart -Result @{ Restored = 1; Failed = @(@{ Name = "Wi-Fi"; Error = "x"; Row = $wifi }) }).Ok | Should -BeTrue
+        $u = Read-BastionUndoData
+        @((Get-BastionDnsSnapshotFromUndo -UndoData $u).Adapters.Name) | Should -Be @("Wi-Fi")
+        $u.DnsAccount | Should -Be $script:Me
+    }
+
+    It "when the record cannot be written it is left as it was and the message says what to do" {
+        Save-UndoData (New-Rec -Dns (New-Snap "{11111111-2222-3333-4444-555555555555}" @("192.168.1.1")))
+        $before = [System.IO.File]::ReadAllText($script:undoFile)
+        Mock Out-File { throw "disk full (test)" } -ParameterFilter { $LiteralPath -like ($script:undoFile + ".saving-*") }
+        (Complete-BastionUndoRecordDnsPart -Result @{ Restored = 1; Failed = @() }).Ok | Should -BeFalse
+        [System.IO.File]::ReadAllText($script:undoFile) | Should -Be $before
+        (Get-ShownText) | Should -Match "Before your next Apply, move the file"
+    }
+
+    It "made no system change outside TestDrive" {
+        Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog") -Scope Describe
+    }
+}

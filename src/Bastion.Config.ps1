@@ -1989,6 +1989,64 @@ function Complete-BastionUndoRecord {
     return @{ Ok = $true; Retired = $retired }
 }
 
+function Complete-BastionUndoRecordDnsPart {
+    <#
+    .SYNOPSIS
+      After Recovery > Network "Restore prior DNS now": take the restored DNS out of the undo record.
+    .DESCRIPTION
+      WHAT: Same rule as Complete-BastionUndoRecord, for the DNS part only (16.0.2 review 2, S2).
+            Every adapter restored -> the DNS snapshot is removed from the record. Some failed ->
+            the record keeps only those adapters (DPAPI, this account). The rest of the record
+            (services, firewall, Remote Desktop) is kept as it is. A copy of the record from
+            before is kept as Bastion-LastApply.undone-<time>.json for support.
+      WHY: A DNS snapshot left in the record after it was restored made the next Undo set
+            those old servers again, undoing DNS changes the owner made since.
+      FAILURE: The record is left as it was and the message says to move it before the next
+            Apply. A record Bastion cannot read or does not trust is not touched.
+      RETURN: @{ Ok = [bool] }.
+    #>
+    param([Parameter(Mandatory)]$Result)
+    $st = Read-BastionUndoRecordState
+    if ($st.State -ne "Ok" -or $null -eq $st.Data) { return @{ Ok = $true } }
+    $rec = [ordered]@{}
+    foreach ($p in $st.Data.PSObject.Properties) { $rec[$p.Name] = $p.Value }
+    $left = @(@($Result.Failed) | Where-Object { $_ } | ForEach-Object { $_.Row } | Where-Object { $_ })
+    if ($left.Count -gt 0) {
+        $snapLeft = [ordered]@{ CapturedAt = (Get-Date).ToString("o"); Version = 2; Adapters = @($left) }
+        $blob = Protect-BastionBlob -PlainText ($snapLeft | ConvertTo-Json -Depth 8 -Compress)
+        if (-not $blob) {
+            Write-Status "Bastion could not update the DNS part of its undo record (encryption failed), so it was left as it was. A later Undo may set the old DNS servers again; check DNS afterwards in Recovery (main menu 9) > Network." "Warn"
+            return @{ Ok = $false }
+        }
+        $rec["DnsSnapshotProtected"] = $blob
+        $rec["DnsAccount"] = Get-BastionCurrentAccountName
+        $rec["HasDnsSnapshot"] = $true
+    } else {
+        foreach ($k in @("DnsSnapshotProtected", "DnsAccount")) { if ($rec.Contains($k)) { $rec.Remove($k) } }
+        $rec["HasDnsSnapshot"] = $false
+    }
+    $rec["PartialUndoAt"] = (Get-Date -Format "yyyy-MM-dd HH:mm")
+    try {
+        $copy = Get-BastionRetiredRecordPath -Path $script:undoFile
+        Copy-Item -LiteralPath $script:undoFile -Destination $copy -ErrorAction Stop
+        Set-BastionSensitiveFileAcl -Path $copy
+    } catch {
+        Write-Log ("Could not keep a copy of the undo record before the DNS update: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+    }
+    try {
+        Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($rec | ConvertTo-Json -Depth 10)
+    } catch {
+        Write-Status ("Bastion could not update its undo record after restoring DNS ({0}). Before your next Apply, move the file {1} out of that folder (for example to your Desktop), or the next Undo may set the old DNS servers again." -f $_.Exception.Message, $script:undoFile) "Failed"
+        return @{ Ok = $false }
+    }
+    if ($left.Count -eq 0) {
+        Write-Status "The prior DNS is back, so Bastion took it out of the undo record (a later Undo will not set it again)." "Info"
+    } else {
+        Write-Status ("The undo record keeps the DNS for {0} adapter(s) that could not be restored, so you can try again." -f $left.Count) "Info"
+    }
+    return @{ Ok = $true }
+}
+
 # Records from 16.0 or 16.0.1 the owner chose to keep (answer N) in this session, by path, time
 # and size, so Apply's check and the save after it, or two checks in one CVE run, ask once.
 $script:BastionLegacyRecordKept = @{}

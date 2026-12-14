@@ -324,6 +324,109 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
         }
     }
 
+    Context "Undo and Network recovery keep only what was not restored (review 2, S2, S3, S4)" {
+        BeforeEach {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:DnsProviderId = "Quad9"
+            $script:Shown.Clear()
+        }
+
+        It "S4: Undo stopped part way leaves only the unrestored parts; the next Undo finishes the rest" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            # Undo restores LanmanServer, then stops (uncaught, like Ctrl+C) at Spooler.
+            Mock Get-ServiceState {
+                if ([string]$Name -eq "Spooler") { throw "stopped part way (test)" }
+                if (-not $script:FakeServices.ContainsKey([string]$Name)) { return $null }
+                [PSCustomObject]@{ Name = [string]$Name; Status = $script:FakeServices[[string]$Name].Status; StartType = $script:FakeServices[[string]$Name].StartType }
+            }
+            { Invoke-UndoHardening } | Should -Throw "*stopped part way (test)*"
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            $u = Read-BastionUndoData
+            $names = @($u.DisabledServices | ForEach-Object { [string]$_.Name })
+            $names | Should -Not -Contain "LanmanServer" -Because "it was restored before the stop"
+            $names | Should -Contain "Spooler"
+            $names | Should -Contain "RemoteRegistry"
+            @($u.FirewallGroups) | Should -Contain "Remote Desktop"
+            $u.DnsSnapshotProtected | Should -Not -BeNullOrEmpty
+            $u.RdpHostPriorProtected | Should -Not -BeNullOrEmpty
+            Get-ShownText | Should -Match "Undo was stopped part way"
+            # The owner changes LanmanServer on purpose; the next Undo must not touch it again.
+            $script:FakeServices.LanmanServer.StartType = "Manual"
+            Mock Get-ServiceState {
+                if (-not $script:FakeServices.ContainsKey([string]$Name)) { return $null }
+                [PSCustomObject]@{ Name = [string]$Name; Status = $script:FakeServices[[string]$Name].Status; StartType = $script:FakeServices[[string]$Name].StartType }
+            }
+            Invoke-UndoHardening
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Manual"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            $script:FakeTs.fDenyTSConnections | Should -Be 0
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "S3: recorded rules Windows no longer has are listed and kept; a group that is gone is listed and kept" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            # Since Apply: the Remote Desktop group is gone, and one Network Discovery rule was removed.
+            [void]$script:FakeRules.Remove("Remote Desktop")
+            $script:FakeRules["Network Discovery"] = @($script:FakeRules["Network Discovery"] | Where-Object { $_.Name -ne "NETDIS-NB_Name-In-UDP" })
+            Mock Get-NetFirewallRule {
+                $g = [string]@($DisplayGroup)[0]
+                if ($script:FakeRules.ContainsKey($g)) { return $script:FakeRules[$g] }
+                Write-Error -Message ("No MSFT_NetFirewallRule objects found with property 'DisplayGroup' equal to '{0}'." -f $g) -Category ObjectNotFound -ErrorAction Stop
+            }
+            Invoke-UndoHardening
+            $text = Get-ShownText
+            $text | Should -Match ([regex]::Escape("Firewall rule 'Remote Desktop - User Mode (TCP-In)' (Remote Desktop): Windows no longer has this rule"))
+            $text | Should -Match ([regex]::Escape("Firewall rule 'Network Discovery (NB-Name-In)' (Network Discovery): Windows no longer has this rule"))
+            $text | Should -Not -Match "could not restore 0"
+            $u = Read-BastionUndoData
+            @($u.FirewallGroups) | Should -Contain "Remote Desktop"
+            @($u.FirewallGroups) | Should -Contain "Network Discovery"
+            @(@($u.FirewallRulePriors | Where-Object { $_.Group -eq "Network Discovery" })[0].Rules.Name) | Should -Be @("NETDIS-NB_Name-In-UDP")
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic" -Because "the rest of Undo still ran"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "S3: a firewall group whose rules cannot be read is listed with the reason and kept" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            Mock Get-NetFirewallRule {
+                $g = [string]@($DisplayGroup)[0]
+                if ($g -eq "Remote Desktop") { throw "The RPC server is unavailable (test)" }
+                if ($script:FakeRules.ContainsKey($g)) { return $script:FakeRules[$g] }
+                return @()
+            }
+            Invoke-UndoHardening
+            Get-ShownText | Should -Match ([regex]::Escape("Firewall group 'Remote Desktop': Bastion could not read its rules (The RPC server is unavailable (test))"))
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False" -Because "nothing was guessed"
+            $u = Read-BastionUndoData
+            @($u.FirewallGroups) | Should -Be @("Remote Desktop")
+            @(@($u.FirewallRulePriors | Where-Object { $_.Group -eq "Remote Desktop" })[0].Rules.Name) | Should -Be @("RemoteDesktop-UserMode-In-TCP")
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "S2: Recovery > Network 'Restore prior DNS now' takes DNS out of the record, so a later Undo leaves DNS alone" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            ($script:FakeDns[7] -join ",") | Should -Be "9.9.9.9,149.112.112.112"
+            $script:Menu = [System.Collections.Generic.Queue[string]]::new()
+            foreach ($c in @("4", "0")) { $script:Menu.Enqueue($c) }
+            Mock Read-MenuChoice { $script:Menu.Dequeue() }
+            Mock Read-YesNo { "Y" }
+            Show-NetworkRecoveryMenu
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            $u = Read-BastionUndoData
+            $u.DnsSnapshotProtected | Should -BeNullOrEmpty
+            @($u.DisabledServices).Count | Should -BeGreaterThan 0 -Because "the rest of the record stays for Undo"
+            # The owner then sets their own DNS; Undo must not put the old servers back.
+            $script:FakeDns[7] = @("192.168.1.53")
+            Mock Read-YesNo { "N" }
+            Invoke-UndoHardening
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.53"
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+
     Context "Each part is recorded before Apply changes it (review 2, S5)" {
         # At the moment of every change, the undo record on disk must already hold the value from
         # before it. That is what a stop (Ctrl+C, crash, power cut) at that moment leaves behind.
