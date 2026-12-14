@@ -29,12 +29,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 
 | Tests | Tag | Your PC | CI (GitHub Actions) |
 |-------|-----|---------|---------------------|
-| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths` | none (pure) | Yes | Yes, on 5.1 and 7 |
+| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths`, `UndoLifecycle` | none (pure) | Yes | Yes, on 5.1 and 7 |
 | `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths` | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
 
 Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
 
-System tests run the real Dry Run, Apply and Recovery Undo code. Every write is mocked, but they still drive the same functions that harden Windows, so they only run where a mistake cannot hurt anyone: a disposable GitHub-hosted runner. They run when `GITHUB_ACTIONS` is `true` or when you deliberately set `BASTION_TESTS_ALLOW_SYSTEM=1` on a throwaway virtual machine. Never set that variable on a PC you care about. The test code never sets it.
+System tests run the real Dry Run, Apply and Recovery Undo code. Every write is mocked, but they still drive the same functions that harden Windows, so they only run where a mistake cannot hurt anyone: a disposable GitHub-hosted runner. They run when `GITHUB_ACTIONS` is `true` and `RUNNER_ENVIRONMENT` is `github-hosted` (a self-hosted runner may be a real PC, so it does not count), or when you deliberately set `BASTION_TESTS_ALLOW_SYSTEM=1` on a throwaway virtual machine. Never set that variable on a PC you care about. The test code never sets it.
+
+## Manual test before a release
+
+The automated tests use fake Windows objects. Before a release the owner also runs Apply and Undo by hand on a spare Windows PC, following `tests/manual/MANUAL-TEST-16.0.2.md`. That checklist is not in the release zip.
 
 ## The safety net (deny by default)
 
@@ -56,6 +60,7 @@ A test that expects a write re-mocks that one command as a recorder (for example
 - **Undo round trip:** the real Apply records services, firewall groups, the DNS snapshot and the RDP host prior; the DNS and RDP values are DPAPI-protected (no plaintext on disk); the real Recovery Undo hands the **prior** values back to `Set-Service`, `Set-NetFirewallRule`, `Set-DnsClientServerAddress` and `Set-ItemProperty`.
 - **CVE undo:** `Bastion-CveUndo.json` holds only `ItemsProtected` (DPAPI), revert restores prior registry values and removes values that were absent, and a DPAPI failure never falls back to plaintext.
 - **Repeated Apply (16.0.2):** Apply twice (the second time with everything already hardened and another DNS provider), then Undo: services, each firewall rule, DNS and the RDP host are back to their state from before the FIRST Apply, and a rule that was off before stays off. Undo from a 16.0.1 undo file still works (whole-group firewall restore, as 16.0.1 did). CVE fixes run twice then reverted give back the original values.
+- **Undo life cycle (16.0.2 review):** Apply, Undo, a change by the owner, Apply, Undo leaves the owner's change in place (the record is retired after each Undo); Print Spooler goes back to its recorded start type; firewall profiles are restored; an Undo step that fails is counted, listed and kept for next time; with no record Undo asks nothing and changes nothing; a crash part way through Apply keeps what was recorded; a CVE revert retires its record and a batch with another account's CVE record changes nothing.
 - **Damaged or foreign undo records (16.0.2):** Undo with an undo file that cannot be read stops before asking for YES and changes nothing; Undo with DNS and RDP records from another Windows user restores the services and leaves DNS and RDP alone, saying why. CVE revert with a damaged or foreign record changes nothing. Each prints what happened and what to do.
 
 The pure `Undo` tests cover the same merge rules on the undo files directly, plus the 16.0 and 16.0.1 file formats in `tests/fixtures` (their DPAPI blobs are placeholders, wrapped for the current Windows user when the test runs).
