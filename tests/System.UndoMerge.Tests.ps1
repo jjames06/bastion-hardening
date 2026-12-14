@@ -755,12 +755,20 @@ Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:
         foreach ($n in @("UseLogonCredential", "RestrictDriverInstallationToAdministrators", "NoWarningNoElevationOnInstall")) {
             $script:AtWrite[$n] | Should -BeTrue -Because "$n must be recorded before it is written"
         }
-        Remove-Item -LiteralPath $script:cveUndoFile -Force
+    }
+
+    It "review 4 (M4): a value whose undo save fails is skipped, nothing is written, and it says so" {
         Reset-FakeRegistry
+        if (Test-Path -LiteralPath $script:cveUndoFile) { Remove-Item -LiteralPath $script:cveUndoFile -Force }
+        $script:M4Shown = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Status { [void]$script:M4Shown.Add([string]$Message) }
         Mock Save-BastionCveUndo { $false }
         Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
-        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "UseLogonCredential" -and $Value -eq 0 } -Because "a fix whose undo cannot be saved changes nothing"
+        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "UseLogonCredential" } -Because "a fix whose undo cannot be saved changes nothing"
+        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "RestrictDriverInstallationToAdministrators" -or $Name -eq "NoWarningNoElevationOnInstall" }
         $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        ($script:M4Shown -join "`n") | Should -Match "was NOT changed, because Bastion could not save how to undo it"
+        Assert-BastionNoSystemChange -Except $script:CveExpected
     }
 
     It "a full revert retires the CVE record, so a later batch records the value from after the revert" {
