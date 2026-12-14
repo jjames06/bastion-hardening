@@ -92,6 +92,9 @@ jobs:
             }
             if ($out -match 'smoke load OK') { throw "$shellExe : a damaged copy reported a successful load" }
           }
+          # The last command run was the deliberately failing Bastion (exit 1); every check above
+          # passed, so end the step as a success explicitly.
+          exit 0
       - name: Pack release zip with the real packer
         shell: powershell
         run: |
