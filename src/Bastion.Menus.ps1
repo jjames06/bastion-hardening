@@ -1397,6 +1397,8 @@ function Reset-ToDefaults {
     $script:SelectedApps.Clear()
     $script:GlobalInstallRoot = $null
     $script:ProgramInstallRoots = @{}
+    $script:KeptGlobalInstallRoot = $null
+    $script:KeptInstallRoots = @{}
     $script:BrowserPolicyMode = "Default"
     foreach ($k in @($script:BrowserPolicyModes.Keys)) { $script:BrowserPolicyModes[$k] = "Default" }
     # ECH wanted flags always false after reset (never default on).

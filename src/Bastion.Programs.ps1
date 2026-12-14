@@ -258,6 +258,12 @@ function Test-SafeInstallRoot {
       Undo implications:
         None.
 
+      Names Windows reads differently than they look are refused before GetFullPath:
+        a ':' after the drive letter (NTFS stream names such as C:\Windows::$INDEX_ALLOCATION,
+        which PowerShell 7 resolves into the folder itself), a folder name ending in a dot
+        or space (Windows drops them, so "C:\Windows \Temp" is C:\Windows\Temp), and 8.3
+        short names with ~N (C:\PROGRA~1\WINDOW~1 is a protected folder in disguise).
+
       Honesty:
         Safety is path-shape + local volume only. It does not prove the folder is empty
         or owned by the user. Some winget packages ignore --location entirely.
@@ -275,6 +281,18 @@ function Test-SafeInstallRoot {
     }
     if ($trimmed -notmatch '^[A-Za-z]:\\') {
         return [PSCustomObject]@{ Ok = $false; Reason = "Path must start with a drive letter (e.g. C:\\Apps)"; Path = $null }
+    }
+    if ($trimmed.IndexOf(':', 2) -ge 0) {
+        return [PSCustomObject]@{ Ok = $false; Reason = "a ':' is only allowed after the drive letter"; Path = $null }
+    }
+    foreach ($seg in @($trimmed.Substring(3) -split '\\')) {
+        if ($seg.Length -eq 0) { continue }
+        if ($seg.EndsWith('.') -or $seg.EndsWith(' ')) {
+            return [PSCustomObject]@{ Ok = $false; Reason = ("a folder name ends with a dot or a space ('{0}'); Windows would read it as another folder" -f $seg); Path = $null }
+        }
+        if ($seg -match '~\d') {
+            return [PSCustomObject]@{ Ok = $false; Reason = ("short folder names like '{0}' are not allowed; type the full folder name" -f $seg); Path = $null }
+        }
     }
     try {
         $full = [System.IO.Path]::GetFullPath($trimmed)
@@ -316,6 +334,35 @@ function Test-SafeInstallRoot {
         }
     }
     return [PSCustomObject]@{ Ok = $true; Reason = "OK"; Path = $fullNorm }
+}
+
+function Test-BastionInstallRootOnMissingDrive {
+    <#
+      Purpose:
+        True when a saved install root is refused only because its drive is not connected
+        (for example an external or secondary drive that is unplugged today).
+
+      When called:
+        Load-BastionConfig, so a saved choice is kept for later instead of dropped.
+
+      Side effects:
+        None (Test-Path on the drive root).
+
+      Security:
+        The path must pass every other Test-SafeInstallRoot check. It is never used while
+        the drive is missing; when the drive is back it is checked again in full.
+    #>
+    param([string]$Path, [object[]]$AllowedVolumes)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $t = $Path.Trim().Trim('"').Trim("'")
+    if ($t -notmatch '^([A-Za-z]):\\') { return $false }
+    $root = $Matches[1].ToUpperInvariant() + ":\"
+    foreach ($v in @($AllowedVolumes)) {
+        if ($v -and ([string]$v.Root).TrimEnd('\').Equals($root.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    if (Test-Path -LiteralPath $root) { return $false }
+    $shape = Test-SafeInstallRoot -Path $t -AllowedVolumes @([PSCustomObject]@{ Root = $root })
+    return [bool]$shape.Ok
 }
 
 function Get-EffectiveInstallRoot([string]$AppName) {
@@ -754,6 +801,9 @@ function Set-LocationsForPendingInstalls {
             }
         }
     }
+    # The user chose again: a choice kept from a drive that was not connected is replaced.
+    $script:KeptGlobalInstallRoot = $null
+    $script:KeptInstallRoots = @{}
     Clear-StaleInstallRoots
     Save-BastionConfig
     Start-Sleep -Seconds 1

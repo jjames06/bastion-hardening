@@ -93,6 +93,9 @@ $script:GlobalInstallRoot   = $null
 
 # Per-app override install roots (key = ProgramDefs display name, value = path).
 $script:ProgramInstallRoots = @{}
+# Saved install roots on a drive that was not connected at load (kept, not used; see Load-BastionConfig).
+$script:KeptInstallRoots = @{}
+$script:KeptGlobalInstallRoot = $null
 
 # -----------------------------------------------------------------------------
 # Browser policy wanted state (menu 6 / Bastion-Config.json)
