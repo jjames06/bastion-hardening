@@ -122,10 +122,58 @@ Describe "Release workflow never publishes (review 3, item 8)" {
     }
 
     It "checks the tag against ScriptVersion, runs the full suite and lint before building" {
-        $script:Rel | Should -Match "does not match ScriptVersion"
+        $script:Rel | Should -Match ([regex]::Escape("& ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]`$env:TAG) -ScriptVersion ([string]`$code)"))
         $script:Rel | Should -Match "Invoke-BastionTests.ps1"
         $script:Rel | Should -Match "needs: \[version, test, lint\]"
         $script:Rel | Should -Match "SHA256SUMS.txt"
         $script:Rel | Should -Match 'tools\\pack-release\.ps1 -OutputDir \$dist -SkipManifestRegen'
+    }
+
+    It "review 4 (L1): no \d and no culture-dependent -ne/-eq on strings in the workflow" {
+        $script:Rel | Should -Not -Match ([regex]::Escape('\d'))
+        $script:Rel | Should -Not -Match "-notmatch|-ne '|-ne \(|-ne \$"
+        @([regex]::Matches($script:Rel, '\[StringComparison\]::Ordinal\)')).Count | Should -BeGreaterOrEqual 2
+    }
+}
+
+Describe "Release tag guard (review 4, L1): tools/Test-BastionReleaseTag.ps1" {
+    BeforeAll {
+        $script:Guard = Join-Path $script:BastionRepoRoot "tools\Test-BastionReleaseTag.ps1"
+        # Arabic-Indic digits one, six, zero, two (U+0661 U+0666 U+0660 U+0662), built from code points.
+        $script:ArabicTag = "v" + [char]0x0661 + [char]0x0666 + "." + [char]0x0660 + "." + [char]0x0662
+    }
+
+    It "accepts exactly v<ScriptVersion> and returns the version" {
+        & $script:Guard -Tag ("v" + $script:Version) -ScriptVersion $script:Version | Should -BeExactly $script:Version
+    }
+
+    It "refuses a tag in Arabic-Indic digits (\d would have accepted it)" {
+        { & $script:Guard -Tag $script:ArabicTag -ScriptVersion "16.0.2" } | Should -Throw "*is not a release tag*"
+        ($script:ArabicTag -match '^v(\d+(\.\d+)*)$') | Should -BeTrue -Because "this is why \d is not used"
+    }
+
+    It "refuses <Label>" -ForEach @(
+        @{ Label = "a release-candidate suffix"; Tag = "v16.0.2-rc1" }
+        @{ Label = "a trailing newline"; Tag = "v16.0.2`n" }
+        @{ Label = "a capital V"; Tag = "V16.0.2" }
+        @{ Label = "two parts"; Tag = "v16.0" }
+        @{ Label = "four parts"; Tag = "v16.0.2.1" }
+        @{ Label = "full-width digits"; Tag = ("v" + [char]0xFF11 + [char]0xFF16 + ".0.2") }
+        @{ Label = "a soft hyphen (U+00AD)"; Tag = ("v16.0" + [char]0x00AD + ".2") }
+        @{ Label = "a zero-width space (U+200B)"; Tag = ("v16.0.2" + [char]0x200B) }
+        @{ Label = "a trailing carriage return and newline"; Tag = "v16.0.2`r`n" }
+        @{ Label = "a leading space"; Tag = " v16.0.2" }
+        @{ Label = "an empty tag"; Tag = "" }
+    ) {
+        { & $script:Guard -Tag $Tag -ScriptVersion "16.0.2" } | Should -Throw "*is not a release tag*"
+    }
+
+    It "refuses a tag that differs from ScriptVersion, compared byte for byte" {
+        { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
+        { & $script:Guard -Tag "v16.00.2" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
+    }
+
+    It "refuses a ScriptVersion that is not a plain version" {
+        { & $script:Guard -Tag "v16.0.2" -ScriptVersion ("16.0." + [char]0x0662) } | Should -Throw "*is not a version like*"
     }
 }

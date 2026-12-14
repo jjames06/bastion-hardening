@@ -4,6 +4,8 @@
 #       It never publishes: a person reviews the draft, the customer changelog and the website
 #       "What's new" first, then publishes by hand.
 # Trigger: only a pushed tag named v* (for example v16.0.2). Nothing else runs this workflow.
+#          The version job accepts only v<major>.<minor>.<patch> in ASCII digits that equals
+#          ScriptVersion (tools/Test-BastionReleaseTag.ps1); release candidates (-rc) are not supported.
 # Checks: the tag matches ScriptVersion in src/Bastion.Init.ps1; the full test suite (pure and
 #         System, on Windows PowerShell 5.1 and PowerShell 7, on disposable runners); lint;
 #         MANIFEST on the checkout; then the real packer, SHA256SUMS.txt, and a check that the
@@ -49,9 +51,11 @@ jobs:
           $m = Select-String -LiteralPath src/Bastion.Init.ps1 -Pattern '^\s*ScriptVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
           if (-not $m) { throw "Could not read ScriptVersion from src/Bastion.Init.ps1" }
           $code = $m.Matches[0].Groups[1].Value
-          if ($env:TAG -notmatch '^v(\d+(\.\d+)*)(-[A-Za-z0-9.]+)?$') { throw "Tag '$($env:TAG)' is not a version tag like v16.0.2 or v16.0.2-rc1" }
-          if ($Matches[1] -ne $code) { throw "Tag '$($env:TAG)' does not match ScriptVersion '$code' in src/Bastion.Init.ps1. Nothing was built." }
-          "version=$($env:TAG.Substring(1))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          # Review 4 (L1): exactly v<major>.<minor>.<patch> in ASCII digits ([0-9] only; the regex
+          # digit class also matches other scripts' digits), equal to ScriptVersion byte for byte.
+          # No -rc suffix.
+          $version = & ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]$env:TAG) -ScriptVersion ([string]$code)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Tag $($env:TAG) matches ScriptVersion $code"
 
   test:
@@ -150,7 +154,7 @@ jobs:
           & .\tools\pack-release.ps1 -OutputDir $dist -SkipManifestRegen
           $zip = Get-ChildItem -LiteralPath $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
           if (-not $zip) { throw "No zip produced" }
-          if ($zip.Name -ne ('bastion-hardening-v{0}.zip' -f '${{ needs.version.outputs.version }}')) { throw "Unexpected zip name $($zip.Name)" }
+          if (-not [string]::Equals($zip.Name, ('bastion-hardening-v{0}.zip' -f '${{ needs.version.outputs.version }}'), [StringComparison]::Ordinal)) { throw "Unexpected zip name $($zip.Name)" }
 
       - name: Check the zip's src against its MANIFEST, write SHA256SUMS.txt
         shell: powershell
@@ -181,5 +185,5 @@ jobs:
           gh release create $env:TAG $zip.FullName $sums --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Bastion $($env:TAG)" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "Creating the draft release failed (exit $LASTEXITCODE)" }
           $state = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft
-          if ($state -ne 'true') { throw "The release for $($env:TAG) is not a draft. Stop and check it by hand." }
+          if (-not [string]::Equals(([string]$state).Trim(), 'true', [StringComparison]::Ordinal)) { throw "The release for $($env:TAG) is not a draft. Stop and check it by hand." }
           Write-Host "Draft release created for $($env:TAG). Review it, then publish by hand."
