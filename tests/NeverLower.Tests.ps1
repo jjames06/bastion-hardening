@@ -213,6 +213,77 @@ Describe "Older records with only a group name: Undo turns on Windows' own defau
     }
 }
 
+Describe "Recovery LAN groups turn on only Windows' default rules (review 5, never lower)" {
+    BeforeAll {
+        $script:LanRules = @{
+            "Network Discovery" = @(
+                [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-Active"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Private" }
+                [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Public" }
+                [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP-NoScope"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Domain" }
+            )
+            "mDNS" = @([PSCustomObject]@{ Name = "MDNS-In-UDP-Private-Active"; DisplayName = "mDNS (UDP-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Private" })
+            "File and Printer Sharing" = @(
+                [PSCustomObject]@{ Name = "FPS-SMB-In-TCP"; DisplayName = "File and Printer Sharing (SMB-In)"; Direction = "Inbound"; Enabled = "False"; Profile = "Private, Public" }
+            )
+        }
+        $script:LanShipped = @{
+            "NETDIS-NB_Name-In-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|"
+            "NETDIS-NB_Name-In-UDP"        = "v2.33|Action=Allow|Active=FALSE|Dir=In|Profile=Public|"
+            "NETDIS-NB_Name-In-UDP-NoScope" = "v2.33|Action=Allow|Active=FALSE|Dir=In|Profile=Domain|"
+            "MDNS-In-UDP-Private-Active"   = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|"
+            "FPS-SMB-In-TCP"               = "v2.33|Action=Allow|Active=FALSE|Dir=In|Profile=Private|Profile=Public|"
+        }
+        function Reset-LanRules { foreach ($g in $script:LanRules.Keys) { foreach ($r in $script:LanRules[$g]) { $r.Enabled = "False" } } }
+    }
+    BeforeEach {
+        Reset-LanRules
+        $script:Shown.Clear()
+        Mock Get-NetFirewallRule { $g = [string]@($DisplayGroup)[0]; if ($script:LanRules.ContainsKey($g)) { $script:LanRules[$g] } else { @() } }
+        Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } } }
+        Mock Get-BastionFirewallDefaultRuleText { $script:LanShipped }
+        Mock Write-Log { }
+        Mock Clear-BastionScreen { }
+        Mock Wait-ForKey { }
+    }
+
+    It "Network Discovery: only the rule Windows turns on (Private) is turned on; Public and Domain stay off" {
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeTrue
+        @($script:LanRules["Network Discovery"] | Where-Object Enabled -eq "True" | ForEach-Object Name) | Should -Be @("NETDIS-NB_Name-In-UDP-Active")
+        ($script:Shown -join "`n") | Should -Match "left 2 off"
+    }
+
+    It "File and Printer Sharing (all off in Windows): nothing is turned on, and Bastion says where Windows turns it on for private networks" {
+        Enable-BastionFirewallGroupInbound -DisplayGroup "File and Printer Sharing" -WindowsDefaultOnly | Should -BeFalse
+        Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "Advanced sharing settings"
+        $t | Should -Match "Private networks"
+    }
+
+    It "Windows' default list cannot be read: nothing is turned on, and it says so" {
+        Mock Get-BastionFirewallDefaultRuleText { throw "Requested registry access is not allowed." }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeFalse
+        Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
+        ($script:Shown -join "`n") | Should -Match "could not read Windows' own list of default firewall rules"
+    }
+
+    It "LAN menu option 4 (enable all three, after YES) turns on only Windows' default rules in each group" {
+        $script:LanAnswers = [System.Collections.Generic.Queue[string]]::new(); foreach ($a in @("4", "0")) { $script:LanAnswers.Enqueue($a) }
+        Mock Read-MenuChoice { $script:LanAnswers.Dequeue() }
+        Mock Read-ConfirmYes { $true }
+        Show-LanDiscoveryRecoveryMenu
+        @($script:LanRules.Values | ForEach-Object { $_ } | Where-Object Enabled -eq "True" | ForEach-Object Name | Sort-Object) | Should -Be @("MDNS-In-UDP-Private-Active", "NETDIS-NB_Name-In-UDP-Active")
+    }
+
+    It "LAN menu per-group enable (option 2, then 1 and Y) turns on only Windows' default rules" {
+        $script:LanAnswers = [System.Collections.Generic.Queue[string]]::new(); foreach ($a in @("2", "1", "0", "0")) { $script:LanAnswers.Enqueue($a) }
+        Mock Read-MenuChoice { $script:LanAnswers.Dequeue() }
+        Mock Read-YesNo { "Y" }
+        Show-LanDiscoveryRecoveryMenu
+        @($script:LanRules["Network Discovery"] | Where-Object Enabled -eq "True" | ForEach-Object Name) | Should -Be @("NETDIS-NB_Name-In-UDP-Active")
+    }
+}
+
 Describe "Services: never weaker than the Windows default when the record does not say" {
     It "a recorded start type is the customer's own and is put back" {
         (Get-BastionServiceUndoStartType -Name "LanmanServer" -Recorded "Automatic").StartType | Should -BeExactly "Automatic"

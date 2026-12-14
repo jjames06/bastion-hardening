@@ -1089,18 +1089,38 @@ function Get-BastionFirewallGroupInboundStatus {
 
 # -----------------------------------------------------------------------------
 # Enable-BastionFirewallGroupInbound
-#   Recovery helper: enable all inbound rules in DisplayGroup (opens the path).
-#   Matches Undo behavior for tracked firewall groups. Increases exposure.
+#   Recovery helper: turn on inbound rules in DisplayGroup (opens the path; more exposure).
+#   -WindowsDefaultOnly (the LAN groups): only the rules Windows itself turns on by default.
+#   Without it (remote access groups, which the customer opens on purpose): every inbound rule.
 # -----------------------------------------------------------------------------
 function Enable-BastionFirewallGroupInbound {
-    param([Parameter(Mandatory)][string]$DisplayGroup)
-    # Match Undo: re-enable inbound rules in the group so the remote path can work again.
+    param(
+        [Parameter(Mandatory)][string]$DisplayGroup,
+        [switch]$WindowsDefaultOnly
+    )
     try {
         $rules = @(Get-NetFirewallRule -DisplayGroup $DisplayGroup -ErrorAction Stop |
             Where-Object { $_.Direction -eq "Inbound" })
         if ($rules.Count -eq 0) {
             Write-Status ("No inbound rules found for group: {0}" -f $DisplayGroup) "Warn"
             return $false
+        }
+        if ($WindowsDefaultOnly) {
+            # WHY (review 5, owner rule "we never lower security"): turning on every rule of a LAN
+            # group opened Network Discovery on Domain and Public networks too (27 rules; Windows
+            # ships 12 on, for private networks). Same source as Undo: Windows' own default list.
+            $plan = Get-BastionLegacyFirewallGroupUndoPlan -Inbound $rules -Shipped (Get-BastionFirewallShippedOnInboundRuleSet)
+            if ($plan.Reason) {
+                Write-Status ("Bastion could not read Windows' own list of default firewall rules ({0}). To stay safe it turned none of the '{1}' rules on. You can turn it on in Windows: Settings > Network and internet > Advanced network settings > Advanced sharing settings." -f $plan.Reason, $DisplayGroup) "Failed"
+                Write-Log ("Enable-BastionFirewallGroupInbound group={0} nothing turned on: default list unreadable: {1}" -f $DisplayGroup, $plan.Reason) -Level Warning -NoConsole
+                return $false
+            }
+            if (@($plan.Enable).Count -eq 0) {
+                Write-Status ("Windows turns none of the '{0}' rules on by default, so Bastion left all {1} off. To turn it on for your home network, use Windows: Settings > Network and internet > Advanced network settings > Advanced sharing settings > Private networks." -f $DisplayGroup, $rules.Count) "Info"
+                Write-Log ("Enable-BastionFirewallGroupInbound group={0} no Windows default rules; left {1} off" -f $DisplayGroup, $rules.Count) -NoConsole
+                return $false
+            }
+            $rules = @($plan.Enable)
         }
         $n = 0
         foreach ($rule in $rules) {
@@ -1111,7 +1131,11 @@ function Enable-BastionFirewallGroupInbound {
                 Write-Status ("Rule fail in {0}: {1}" -f $DisplayGroup, $rule.DisplayName) "Warn"
             }
         }
-        Write-Status ("Enabled {0} inbound rule(s) in {1}" -f $n, $DisplayGroup) "Applied"
+        if ($WindowsDefaultOnly) {
+            Write-Status ("Turned on {0} inbound rule(s) in {1}: only the ones Windows turns on by default; left {2} off" -f $n, $DisplayGroup, $plan.LeftOff) "Applied"
+        } else {
+            Write-Status ("Enabled {0} inbound rule(s) in {1}" -f $n, $DisplayGroup) "Applied"
+        }
         Write-Log ("Enable-BastionFirewallGroupInbound group={0} count={1}" -f $DisplayGroup, $n) -NoConsole
         return $true
     } catch {
@@ -1279,7 +1303,9 @@ function Show-RemoteFirewallGroupMenu {
     param(
         [Parameter(Mandatory)][string]$DisplayGroup,
         [Parameter(Mandatory)][string]$Title,
-        [string]$Purpose = ""
+        [string]$Purpose = "",
+        # LAN groups: "enable" turns on only the rules Windows turns on by default (review 5).
+        [switch]$WindowsDefaultOnly
     )
     while ($true) {
         Clear-BastionScreen
@@ -1305,6 +1331,10 @@ function Show-RemoteFirewallGroupMenu {
         Write-Host "    LOCKED matches Bastion Firewall Apply for this group (safer default)." -ForegroundColor DarkGray
         Write-Host "    Profile-level Inbound=Block from Bastion is not changed here." -ForegroundColor DarkGray
         Write-Host ""
+        if ($WindowsDefaultOnly) {
+            Write-Host "    Enable turns on only the rules Windows itself turns on by default (for private networks)." -ForegroundColor DarkGray
+            Write-Host ""
+        }
         Write-Host "  1  Enable inbound rules (open this path)" -ForegroundColor Yellow
         Write-Host "  2  Disable / lock inbound rules (Bastion-style)" -ForegroundColor Green
         Write-Host "  0  Back" -ForegroundColor DarkGray
@@ -1315,7 +1345,7 @@ function Show-RemoteFirewallGroupMenu {
             "1" {
                 Write-Host ""
                 if ((Read-YesNo -Prompt ("  Enable firewall group '{0}' (Y/N)?" -f $DisplayGroup)) -eq "Y") {
-                    [void](Enable-BastionFirewallGroupInbound -DisplayGroup $DisplayGroup)
+                    [void](Enable-BastionFirewallGroupInbound -DisplayGroup $DisplayGroup -WindowsDefaultOnly:$WindowsDefaultOnly)
                 }
                 Wait-ForKey ("Press any key to return to {0}..." -f $Title)
             }
@@ -1588,27 +1618,28 @@ function Show-LanDiscoveryRecoveryMenu {
         switch ($c) {
             "0" { return }
             "1" {
-                Show-RemoteFirewallGroupMenu -DisplayGroup "File and Printer Sharing" -Title "FILE AND PRINTER SHARING" `
+                Show-RemoteFirewallGroupMenu -DisplayGroup "File and Printer Sharing" -Title "FILE AND PRINTER SHARING" -WindowsDefaultOnly `
                     -Purpose "Inbound rules for SMB/file and printer sharing. Needed to host or sometimes reach classic Windows shares on this PC. Pair with Server (LanmanServer) service if you host shares."
             }
             "2" {
-                Show-RemoteFirewallGroupMenu -DisplayGroup "Network Discovery" -Title "NETWORK DISCOVERY" `
+                Show-RemoteFirewallGroupMenu -DisplayGroup "Network Discovery" -Title "NETWORK DISCOVERY" -WindowsDefaultOnly `
                     -Purpose "Lets this PC appear and discover other devices on the local network. Useful for home LAN browsing; not required for normal internet use."
             }
             "3" {
-                Show-RemoteFirewallGroupMenu -DisplayGroup "mDNS" -Title "MDNS" `
+                Show-RemoteFirewallGroupMenu -DisplayGroup "mDNS" -Title "MDNS" -WindowsDefaultOnly `
                     -Purpose "Multicast DNS discovery used by some printers, media devices, and apps. Lock if you do not need local mDNS."
             }
             "4" {
                 Write-Host ""
                 Write-Host "  Opens inbound rules for File and Printer Sharing, Network Discovery, and mDNS." -ForegroundColor Yellow
+                Write-Host "  Only the rules Windows itself turns on by default are turned on (for private networks)." -ForegroundColor DarkGray
                 if (-not (Read-ConfirmYes -Prompt "  Type YES to enable all three LAN discovery groups")) {
                     Write-Host "  Cancelled." -ForegroundColor Yellow
                     Wait-ForKey "Press any key to return to LAN / discovery..."
                     continue
                 }
                 foreach ($g in $script:LanDiscoveryFirewallGroups) {
-                    [void](Enable-BastionFirewallGroupInbound -DisplayGroup $g)
+                    [void](Enable-BastionFirewallGroupInbound -DisplayGroup $g -WindowsDefaultOnly)
                 }
                 Wait-ForKey "Press any key to return to LAN / discovery..."
             }

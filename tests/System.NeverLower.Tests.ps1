@@ -188,3 +188,37 @@ Describe "Follina: ms-msdt is removed only after a fresh backup and a saved undo
         $list.Count | Should -Be 1
     }
 }
+Describe "Recovery LAN groups turn on only Windows' default rules, on a real Windows rule list (review 5)" -Tag "System" -Skip:(-not $script:AllowSystem) {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+        if (-not (Test-BastionSystemTestsAllowed)) { throw "System tests are CI-only" }
+        $script:BastionRoot = $script:BastionRepoRoot
+        foreach ($modulePath in (Get-BastionSourceModulePaths)) { . $modulePath }
+        Install-BastionTestSafetyNet -SandboxRoot $TestDrive
+        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+        Mock Write-EventLog { }
+        Mock New-EventLog { }
+        Mock Write-Host { }
+        Mock Write-Log { }
+        # Reads stay real (Windows' default list and the group's rules); the one write is a recorder.
+        $script:TurnedOn = [System.Collections.Generic.List[string]]::new()
+        Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { [void]$script:TurnedOn.Add([string]$r.Name) } } }
+        $script:RealDefaults = $null
+        try { $script:RealDefaults = Get-BastionFirewallDefaultRuleText } catch { $script:RealDefaults = $null }
+    }
+
+    It "<_>: exactly the group's rules that Windows' own list marks on and inbound are turned on, and nothing else" -ForEach @("Network Discovery", "mDNS", "File and Printer Sharing") {
+        if ($null -eq $script:RealDefaults) { Set-ItResult -Skipped -Because "this Windows has no readable default firewall list"; return }
+        $group = $_
+        $inbound = @(Get-NetFirewallRule -DisplayGroup $group -ErrorAction SilentlyContinue | Where-Object { $_.Direction -eq "Inbound" })
+        if ($inbound.Count -eq 0) { Set-ItResult -Skipped -Because "this Windows has no '$group' rules"; return }
+        $expected = @($inbound | Where-Object {
+                $txt = [string]$script:RealDefaults[[string]$_.Name]
+                $txt -match '(?i)\|Active=TRUE\|' -and $txt -match '(?i)\|Dir=In\|'
+            } | ForEach-Object { [string]$_.Name } | Sort-Object)
+        $script:TurnedOn.Clear()
+        [void](Enable-BastionFirewallGroupInbound -DisplayGroup $group -WindowsDefaultOnly)
+        @($script:TurnedOn | Sort-Object) | Should -Be $expected
+        $script:TurnedOn.Count | Should -BeLessThan ($inbound.Count + 1)
+    }
+}
