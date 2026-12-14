@@ -1,11 +1,11 @@
 # CODEMAP FILE: src/Bastion.Core.ps1
-# Product: Bastion Hardening Framework v16.0 — selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
 # Role: Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module.
 # Called by: Load order 2. Menus and Apply call these constantly.
 # Calls: Init state. Open-UrlSafe starts the default handler for a URL the caller already chose.
 # Invariants: ASCII punctuation in UI. Callers must pass fixed product URLs, not untrusted free text.
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
-# Map: docs/CODEMAP.md — read that file first for the run/load graph.
+# Map: docs/CODEMAP.md - read that file first for the run/load graph.
 # =============================================================================
 # Bastion.Core.ps1 - console UX primitives, logging, and input helpers
 # =============================================================================
@@ -688,26 +688,53 @@ function Read-MenuChoice {
     }
 }
 
+function ConvertTo-BastionSafeHttpsUri([string]$Url) {
+    <#
+    .SYNOPSIS
+      Parse a link and return it only if it is a plain https web address.
+    .DESCRIPTION
+      WHAT: Parses with System.Uri (not a prefix regex) and checks every part:
+            absolute, scheme https, DNS host name (no IP literal), no user:pass@,
+            default port, no whitespace, control or shell-special characters.
+      WHY: A prefix test such as '^https://' still accepted strings like
+           "https://a b" or "https://x@y". Parsing the whole value is the
+           OWASP-recommended way to validate a URL before handing it to the OS.
+      RETURN: [System.Uri] when safe, otherwise $null.
+    #>
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+    if ($Url -match '[\s\x00-\x1F\x7F"<>^`{|}\\]') { return $null }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri)) { return $null }
+    if ($uri.Scheme -ne [System.Uri]::UriSchemeHttps) { return $null }
+    if ($uri.HostNameType -ne [System.UriHostNameType]::Dns) { return $null }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) { return $null }
+    if (-not $uri.IsDefaultPort) { return $null }
+    return $uri
+}
+
 function Open-UrlSafe([string]$Url) {
     <#
     .SYNOPSIS
       Open a URL in the default browser/handler, with a manual fallback line.
     .DESCRIPTION
-      WHAT: Start-Process on the URL string; on failure print the URL in cyan.
+      WHAT: Validates with ConvertTo-BastionSafeHttpsUri, then Start-Process on the
+            normalised https address; on failure print the URL in cyan.
       WHY: Help links and manual install pages without crashing the menu loop.
       SECURITY: Callers must pass fixed product URLs only (not user-controlled).
+                Anything that is not a plain https web address is refused.
       RETURN: None.
     #>
     if ([string]::IsNullOrWhiteSpace($Url)) {
         Write-Host "  No URL to open." -ForegroundColor Yellow
         return
     }
-    if ($Url -notmatch '^https://[A-Za-z0-9.-]+') {
-        Write-Host "  Refusing to open a URL that is not https." -ForegroundColor Yellow
+    $safe = ConvertTo-BastionSafeHttpsUri $Url
+    if ($null -eq $safe) {
+        Write-Host "  Refusing to open this link: only plain https web addresses are allowed." -ForegroundColor Yellow
         return
     }
     try {
-        Start-Process $Url -ErrorAction Stop | Out-Null
+        Start-Process $safe.AbsoluteUri -ErrorAction Stop | Out-Null
     } catch {
         Write-Host ("  Could not open browser: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
         Write-Host ("  Open manually: {0}" -f $Url) -ForegroundColor Cyan

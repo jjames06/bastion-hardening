@@ -1,15 +1,15 @@
 #Requires -Version 5.1
 # CODEMAP FILE: Bastion-Hardening.ps1
-# Product: Bastion Hardening Framework v16.0 — selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
 # Role: Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load).
 # Called by: Bastion-Hardening.bat. Direct .ps1 double-click often dies on Restricted policy.
 # Calls: Every src\Bastion.*.ps1 via $script:BastionSourceModules. Verifies src\MANIFEST.sha256.
 # Invariants: Never encrypt modules. MANIFEST is integrity, not encryption. DPAPI is undo data only. -BastionSmokeLoadOnly for pack tests.
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
-# Map: docs/CODEMAP.md — read that file first for the run/load graph.
+# Map: docs/CODEMAP.md - read that file first for the run/load graph.
 <#
 .SYNOPSIS
-    Bastion Hardening Framework v16.0 FINAL
+    Bastion Hardening Framework v16.0.1 FINAL
 
 .DESCRIPTION
     Selective Windows hardening for a personal or small-team workstation.
@@ -40,7 +40,7 @@
     Used by packaging smoke tests; skips menus and data-store full UI path after load.
 
 .NOTES
-    Version 16.0 FINAL. System Restore is the strongest rollback. Run elevated.
+    Version 16.0.1 FINAL. System Restore is the strongest rollback. Run elevated.
     Save as UTF-8 (ASCII subset preferred). Licensed under GNU GPLv3 - see LICENSE
     and NOTICE in the project root.
 
@@ -62,6 +62,7 @@
     v15.9.9: Folded into 16.0 (never shipped as a public zip).
     v16.0: Known CVE checks category (main menu C, Recovery hub 7, optional Apply section). Defender update health (BigDiskBuster compensating control). Catalog detects Windows 10/11 issues Bastion can scan and, where a reliable non-exploit fix exists, remediate after confirm.
     v16.0 patch: FIREWALL-LAN; SMBDirect; Office Click-to-Run reminder; SMBv3 DisableCompression; RDP NLA; finish-it-yourself banners; CVE undo DPAPI wrap (no plaintext fallback); Bastion-folder directory ACL; scan cache for Defender/SMB1/firewall; faster Office detect (no full Uninstall hive walk). Product version stays 16.0.
+    v16.0.1: Links open only after full https address validation (System.Uri parse). Source downloads from GitHub (git clone or Download ZIP) now pass the MANIFEST integrity check (.gitattributes pins CRLF). Release zip uses standard forward-slash entry names. From 16.0.1 on, every shipped change gets a new version number.
 #>
 param(
     [switch]$BastionSmokeLoadOnly
@@ -390,11 +391,30 @@ try {
     }
     Test-BastionCommandsPresent | Out-Null
 } catch {
+    # Customer-facing message: say that nothing changed, why Bastion stopped, and exactly how
+    # to fix it. Technical detail stays below for support. Nothing has run yet at this point:
+    # modules are not loaded, so no setting on the PC can have been changed.
+    $bastionLoadDetail = $_.Exception.Message
+    $bastionIntegrityFailed = $bastionLoadDetail -like "Bastion source integrity check failed*"
     Write-Host ""
-    Write-Host "  FATAL: Cannot load Bastion modules." -ForegroundColor Red
-    Write-Host ("  {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-    Write-Host "  Expected layout: Bastion-Hardening.ps1 + src\Bastion.*.ps1 + src\MANIFEST.sha256" -ForegroundColor DarkGray
-    Write-Host ("  BastionRoot: {0}" -f $script:BastionRoot) -ForegroundColor DarkGray
+    Write-Host "  Bastion stopped before changing any settings on your PC." -ForegroundColor Red
+    if ($bastionIntegrityFailed) {
+        Write-Host "  Some Bastion files do not match the official release, so Bastion will not run them." -ForegroundColor Yellow
+    } else {
+        Write-Host "  Bastion could not find or load all of its own files." -ForegroundColor Yellow
+    }
+    Write-Host ""
+    Write-Host "  To fix this:" -ForegroundColor White
+    Write-Host "    1. Download Bastion again from https://www.operationlockedin.com/bastion" -ForegroundColor White
+    Write-Host "       (or https://github.com/jjames06/bastion-hardening/releases)." -ForegroundColor White
+    Write-Host "    2. Extract the whole zip into a new, empty folder." -ForegroundColor White
+    Write-Host "    3. Start Bastion-Hardening.bat from that folder." -ForegroundColor White
+    Write-Host ""
+    Write-Host "  Details for support:" -ForegroundColor DarkGray
+    foreach ($bastionDetailLine in ($bastionLoadDetail -split "`r?`n")) {
+        Write-Host ("    {0}" -f $bastionDetailLine) -ForegroundColor DarkGray
+    }
+    Write-Host ("    Folder: {0}" -f $script:BastionRoot) -ForegroundColor DarkGray
     Write-Host ""
     Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
 }

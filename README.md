@@ -2,7 +2,7 @@
 
 **Selective - State-aware - Safety-first Windows hardening for a personal workstation**
 
-Version **16.0**
+Version **16.0.1** ([changelog](CHANGELOG.md))
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)](#tested-on)
@@ -203,15 +203,15 @@ Best for most people. Prefer one of these **official** sources only (not random 
 | **Official site (recommended)** | [www.operationlockedin.com/bastion/download](https://www.operationlockedin.com/bastion/download) - uses `/api/bastion/download` to resolve the same GitHub Latest zip |
 | **GitHub Releases** | [github.com/jjames06/bastion-hardening/releases/latest](https://github.com/jjames06/bastion-hardening/releases/latest) |
 
-Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). GitHub Releases currently publishes only **v16.0**.
+Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). The current release is **v16.0.1**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-1. Download **`bastion-hardening-v16.0.zip`** from the official site or GitHub Latest.
-   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.zip -Algorithm SHA256` and confirm the result matches.
+1. Download **`bastion-hardening-v16.0.1.zip`** from the official site or GitHub Latest.
+   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.1.zip -Algorithm SHA256` and confirm the result matches.
 2. **Always Unblock the zip before extract** (Mark-of-the-Web): right-click the zip -> **Properties** -> if you see **Unblock**, check it -> **OK**.  
    Skipping this is a common cause of *running scripts is disabled on this system* after extract.
 3. Extract the zip to a location **you** control, for example `C:\Tools\`.  
    Official release zips expand to a **single folder** such as  
-   `bastion-hardening-v16.0\` with all product files already together inside.  
+   `bastion-hardening-v16.0.1\` with all product files already together inside.  
    Avoid extracting into `C:\Windows` or Program Files.
 4. Open that folder and confirm these files sit together:
 
@@ -240,7 +240,9 @@ git clone https://github.com/jjames06/bastion-hardening.git
 cd bastion-hardening
 ```
 
-Then right-click **`Bastion-Hardening.bat`** -> **Run as administrator** (same as Method A, step 6).
+Then right-click **`Bastion-Hardening.bat`** -> **Run as administrator** (same as Method A, step 5).
+
+A clone always gets Windows line endings for the scripts (the repo's `.gitattributes` pins them), so the startup integrity check passes whatever your Git `core.autocrlf` setting is. A clone of `main` can include changes that are not in a numbered release yet; use Method A for the released version.
 
 To update later:
 
@@ -251,7 +253,7 @@ git pull
 
 ### Method C - Download ZIP from the Code button
 
-GitHub **Code -> Download ZIP** works, but the **Releases** zip is preferred (known version tag, release notes, checksums if you add them later).
+GitHub **Code -> Download ZIP** works (from v16.0.1 it passes the startup integrity check), but the **Releases** zip is preferred: it has a version number, release notes and a `SHA256SUMS.txt` checksum.
 
 If you use Code ZIP: extract, keep files together, launch `Bastion-Hardening.bat` as administrator - same rules as Method A.
 
@@ -519,12 +521,15 @@ Official assets should extract to **one folder** (not loose files at the zip roo
 ```powershell
 # From the repo root (Windows PowerShell 5.1+ or pwsh)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-release.ps1
-# Default version is 16.0 (or set -Version / BASTION_RELEASE_VERSION)
-# Regenerates src\MANIFEST.sha256, then writes dist\bastion-hardening-v16.0.zip
+# Run elevated. Version comes from ScriptVersion in src\Bastion.Init.ps1 (currently 16.0.1).
+# Regenerates src\MANIFEST.sha256, verifies the staged copy, smoke-loads it,
+# then writes dist\bastion-hardening-v16.0.1.zip (forward-slash zip entries)
 # Upload that file as the GitHub Release asset (name must match bastion-hardening-v*.zip)
 ```
 
-Layout inside the zip: `bastion-hardening-v16.0\Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `src\Bastion.*.ps1`, and `src\MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items). **v16.0** is the current tree (known CVE checks + Defender update health).
+Release rules: bump `ScriptVersion`, add a `CHANGELOG.md` entry, then pack. **Never replace the zip of a version that is already published**; any change, however small, ships as a new version number with its own changelog entry.
+
+Layout inside the zip: `bastion-hardening-v16.0.1/Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `CHANGELOG.md`, `src/Bastion.*.ps1`, and `src/MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items).
 
 ---
 

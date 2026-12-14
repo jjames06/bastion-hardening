@@ -47,7 +47,7 @@ If a launch fails after hardening, the cause is almost always **launcher / eleva
 ## Runtime layout
 
 ```
-bastion-hardening-v16.0\   (folder name matches the release tag)
+bastion-hardening-v16.0.1\   (folder name matches the release tag)
   Bastion-Hardening.bat      # UAC launcher; High-IL whoami check; goto-safe; calls helpers
   tools-elevate-self.ps1     # UAC re-launch helper (avoids nested parentheses in cmd)
   tools-run-bootstrap.ps1    # Unblock-File + Process Bypass + & Bastion-Hardening.ps1
@@ -133,9 +133,10 @@ Bootstrap (`Bastion-Hardening.ps1`) always:
   pwsh -File tools/New-BastionSourceManifest.ps1
   ```
 
-- `tools/pack-release.ps1` regenerates the MANIFEST before packing (unless `-SkipManifestRegen`).
+- `tools/pack-release.ps1` regenerates the MANIFEST before packing (unless `-SkipManifestRegen`), then re-checks every hash in the staged copy and smoke-loads it.
 - Format of each data line: `HASH  RelativeFileName` (hex SHA256, two spaces, path relative to `src\`).
-- Intentional source edits require a regenerated MANIFEST or startup will refuse to run.
+- Intentional source edits require a regenerated MANIFEST or startup will refuse to run. CI (`.github/workflows/ci.yml`) fails any change that leaves the MANIFEST stale.
+- Hashes are taken over the **CRLF** (Windows) form of each file. `.gitattributes` pins `eol=crlf` for `src/**`, `*.ps1` and `*.bat`, so a git clone (any `core.autocrlf`), GitHub **Download ZIP** and `git archive` all produce the bytes the MANIFEST expects. Never remove those lines.
 
 ## Data security (threat model summary)
 
@@ -161,7 +162,7 @@ Elevated:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Bastion-Hardening.ps1 -BastionSmokeLoadOnly
 ```
 
-Expected: `Bastion smoke load OK v16.0 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
+Expected: `Bastion smoke load OK v16.0.1 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
 
 Bat path smoke (elevated host, LanmanServer may be stopped/disabled):
 
@@ -173,9 +174,15 @@ Expected: "Elevated console ready", then main menu (or use `tools-run-bootstrap.
 
 ## Version
 
-Product-facing version is **16.0** (`$script:Config.ScriptVersion` in `Bastion.Init.ps1`, bootstrap header, README, SECURITY supported table, pack-release default). **16.0** adds the known CVE checks category (main menu **C**, Recovery hub **7**, optional Apply section) plus Defender update health. The current zip also includes FIREWALL-LAN (SMBDirect), Office Click-to-Run reminder, SMBv3 DisableCompression, RDP NLA, finish-it-yourself banners, DPAPI-wrapped CVE undo, and Bastion-folder ACLs. Product version stays **16.0**. Always start with the `.bat`, never the `.ps1` alone.
+Product-facing version is **16.0.1**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
 
-**Public site note:** Official site download and GitHub **Latest** follow the last published zip. This tree is modular **16.0** (plain-text `src\`, MANIFEST integrity; source never encrypted).
+Release rules (from 16.0.1):
+
+1. Any change that ships to users gets a new version number and a `CHANGELOG.md` entry in the same pull request.
+2. A published release zip is **never** replaced. Fix forward with a new version.
+3. Pack elevated with `tools/pack-release.ps1`, upload the zip plus `SHA256SUMS.txt`, then update the matching "What's new" notes on the official site in the same release window.
+
+**Public site note:** Official site download and GitHub **Latest** follow the last published zip. This tree is modular (plain-text `src\`, MANIFEST integrity; source never encrypted).
 
 ## Related docs
 
