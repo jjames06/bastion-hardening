@@ -205,7 +205,8 @@ Print Spooler.
   almost all for private networks) and says how many it left off. Windows turns none of the
   File and Printer Sharing rules on by default, so Bastion leaves them off and tells you where
   Windows turns sharing on for private networks. If Bastion cannot read Windows' own list of
-  default rules, it turns nothing on and says so.
+  default rules, it turns nothing on and says so. If Windows has no group by that name (for
+  example Windows in another language), Bastion says so in plain words and changes nothing.
 - **Firewall profiles after Undo.** Apply turns Windows Firewall on for every network type
   and blocks incoming connections by default, but Undo never put those settings back. Apply
   now records them and Undo restores them, never turning the firewall off or allowing

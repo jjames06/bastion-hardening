@@ -372,7 +372,7 @@ function Get-BastionRdpKeptOffText {
 function Get-BastionHeldFirewallGroupsText {
     <# Plain words for firewall groups Undo left off (remote access and file sharing). #>
     param([string[]]$Groups)
-    return ("Bastion left these firewall rules off: {0}. They let other computers reach or control this PC, and Windows keeps them off until you turn the feature on. To turn one on yourself: Remote Desktop: Settings > System > Remote Desktop. File and printer sharing: Settings > Network and internet > Advanced network settings > Advanced sharing settings. Remote Assistance: press Start, type 'Allow Remote Assistance', and tick the box. Windows Remote Management: only if you know you need it, an administrator runs 'winrm quickconfig'." -f (@($Groups) -join ", "))
+    return ("Bastion left these firewall rules off: {0}. They let other computers reach or control this PC, so Undo does not turn them on; when you turn a feature on in Windows, Windows turns on only the rules it needs. To turn one on yourself: Remote Desktop: Settings > System > Remote Desktop. File and printer sharing: Settings > Network and internet > Advanced network settings > Advanced sharing settings. Remote Assistance: press Start, type 'Allow Remote Assistance', and tick the box. Windows Remote Management: only if you know you need it, an administrator runs 'winrm quickconfig'." -f (@($Groups) -join ", "))
 }
 
 function Copy-BastionUndoRemainingRecord {
@@ -1178,6 +1178,12 @@ function Enable-BastionFirewallGroupInbound {
         Write-Log ("Enable-BastionFirewallGroupInbound group={0} count={1}" -f $DisplayGroup, $n) -NoConsole
         return $true
     } catch {
+        $missing = ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") -or ([string]$_.Exception.Message -match 'No MSFT_NetFirewallRule objects found')
+        if ($missing) {
+            Write-Status ("Windows on this PC has no firewall group named '{0}' (Windows in another language uses other names). Nothing was changed. You can turn it on in Windows: {1}." -f $DisplayGroup, $sharingPath) "Warn"
+            Write-Log ("Enable-BastionFirewallGroupInbound group={0} not found: {1}" -f $DisplayGroup, $_.Exception.Message) -Level Warning -NoConsole
+            return $false
+        }
         Write-Status ("Bastion could not read the '{0}' firewall rules, so nothing was changed. Restart the PC and try again, or turn it on in Windows: {1}. The details are in Bastion's log." -f $DisplayGroup, $sharingPath) "Failed"
         Write-Log ("Enable-BastionFirewallGroupInbound group={0} failed: {1}" -f $DisplayGroup, $_.Exception.Message) -Level Warning -NoConsole
         return $false

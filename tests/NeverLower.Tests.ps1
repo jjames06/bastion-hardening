@@ -716,6 +716,16 @@ Describe "Recovery LAN screen errors are plain words; details go only to the log
         ($script:Logged -join "`n") | Should -Match "ABC987"
     }
 
+    It "a group Windows does not have (Windows in another language): says so plainly, nothing changed, no exception text" {
+        Mock Get-NetFirewallRule { Write-Error -Message "No MSFT_NetFirewallRule objects found with property 'DisplayGroup' equal to 'Decouverte du reseau'. RAW777" -Category ObjectNotFound -ErrorAction Stop }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Decouverte du reseau" -WindowsDefaultOnly | Should -BeFalse
+        $t = $script:Shown -join "`n"
+        $t | Should -Match "Windows on this PC has no firewall group named 'Decouverte du reseau'"
+        $t | Should -Match "Nothing was changed"
+        $t | Should -Not -Match "RAW777|MSFT_NetFirewallRule|Restart the PC"
+        ($script:Logged -join "`n") | Should -Match "RAW777"
+    }
+
     It "one rule cannot be turned on: the screen names the rule in plain words, without the exception text" {
         Mock Get-BastionFirewallDefaultRuleText { @{ "NETDIS-NB_Name-In-UDP-Active" = "v2.33|Action=Allow|Active=TRUE|Dir=In|Profile=Private|" } }
         Mock Set-NetFirewallRule { throw "Access denied QWE555" }
@@ -777,5 +787,15 @@ Describe "Single-instance mutex: only an administrator or SYSTEM owner is truste
         $body = (Get-Command Enter-BastionSingleInstance).ScriptBlock.ToString()
         $body | Should -Match 'if \(-not \(Test-BastionMutexOwnerTrusted -OwnerSid \$owner\)\)'
         $body | Should -Not -Match '-notcontains \$owner'
+    }
+}
+
+Describe "The note about remote access rules Undo left off is true for every group (review 6 run 1: Windows ships Remote Assistance on)" {
+    It "does not say Windows keeps them off, and says Windows turns on only what it needs" {
+        $n = Get-BastionHeldFirewallGroupsText -Groups @("Remote Assistance", "Remote Desktop")
+        $n | Should -Not -Match "Windows keeps them off"
+        $n | Should -Match "so Undo does not turn them on"
+        $n | Should -Match "Windows turns on only the rules it needs"
+        $n | Should -Match "Remote Assistance"
     }
 }
