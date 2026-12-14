@@ -128,3 +128,28 @@ Describe "Record writes are atomic (review 2, S1 and R2-3)" {
         Get-LeftoverTempFiles | Should -BeNullOrEmpty
     }
 }
+
+Describe "Apply never prints the result of an undo save (review 5, item 5)" {
+    It "every call to <Fn> in src uses its result (if, assignment or [void]), so no stray True or False is printed" -ForEach @(
+        @{ Fn = "Save-BastionApplyUndoProgress" }
+    ) {
+        $bare = [System.Collections.Generic.List[string]]::new()
+        $calls = 0
+        foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $script:BastionRepoRoot "src") -Filter "*.ps1" -File)) {
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            $found = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq $Fn }, $true)
+            foreach ($c in $found) {
+                $calls++
+                $pipe = $c.Parent
+                if ($pipe -is [System.Management.Automation.Language.PipelineAst] -and $pipe.PipelineElements.Count -eq 1 -and (
+                        $pipe.Parent -is [System.Management.Automation.Language.StatementBlockAst] -or
+                        $pipe.Parent -is [System.Management.Automation.Language.NamedBlockAst])) {
+                    [void]$bare.Add(("{0}:{1}" -f $file.Name, $c.Extent.StartLineNumber))
+                }
+            }
+        }
+        $calls | Should -BeGreaterThan 0
+        ($bare -join ", ") | Should -BeNullOrEmpty -Because "a bare call prints its True or False on the customer's screen"
+    }
+}

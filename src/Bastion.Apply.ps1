@@ -1538,6 +1538,7 @@ function Invoke-ApplyHardening {
     # VPN may still override while connected. Undo: Restore-BastionDnsFromSnapshot.
     if ($script:Sections["DNS"] -and $script:DnsProviderId -ne "None") {
         $prov = Get-BastionDnsProvider
+        $dnsChanged = $false
         Write-Host ("  [DNS] {0}" -f $prov.DisplayName) -ForegroundColor Cyan
         if (-not $prov.Primary) {
             Write-Status "No DNS provider selected; leaving adapters unchanged" "Already"
@@ -1578,6 +1579,7 @@ function Invoke-ApplyHardening {
                         }
                     } else {
                         Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $servers -ErrorAction Stop
+                        $dnsChanged = $true
                         $dohN = Enable-BastionDnsOverHttpsForAdapter -InterfaceGuid $guid -Servers $servers
                         if ($dohN -gt 0) {
                             Write-Status ("{0} -> {1} (IPs set; DoH enabled for {2} server(s))" -f $a.Name, $prov.DisplayName, $dohN) "Applied"
@@ -1590,10 +1592,16 @@ function Invoke-ApplyHardening {
                 }
             }
             try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch {}
-            Write-Host "  DNS/DoH were applied during this run. Re-open Settings if the Encrypted badge was already on screen." -ForegroundColor DarkGray
-            Write-Host "  Bastion DPAPI snapshot encryption is separate (undo file on disk)." -ForegroundColor DarkGray
+            # Review 5: said only when an adapter's DNS was really changed in this run.
+            if ($dnsChanged) {
+                Write-Host "  DNS/DoH were applied during this run. Re-open Settings if the Encrypted badge was already on screen." -ForegroundColor DarkGray
+                Write-Host "  Bastion DPAPI snapshot encryption is separate (undo file on disk)." -ForegroundColor DarkGray
+            }
         }
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        # The DNS snapshot was saved before any adapter changed; this only refreshes the record.
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+            Write-Log "Apply: the undo record could not be saved again after DNS (it was saved before DNS changed)" -Level Warning -NoConsole
+        }
     }
 
     if ($script:Sections["RdpHostLock"]) {
@@ -1631,7 +1639,11 @@ function Invoke-ApplyHardening {
         } catch {
             Write-Status ("RdpHostLock failed: {0}" -f $_.Exception.Message) "Failed"
         }
-        Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        # Saved before Remote Desktop changed; this only refreshes the record (review 5: the
+        # result is used, so no stray True is printed).
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+            Write-Log "Apply: the undo record could not be saved again after the Remote Desktop lock (it was saved before it changed)" -Level Warning -NoConsole
+        }
     }
 
     if ($script:Sections["LanHygiene"]) {

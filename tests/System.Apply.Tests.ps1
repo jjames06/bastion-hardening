@@ -132,6 +132,45 @@ Describe "Apply restore-point gate" -Tag "System" -Skip:(-not $script:AllowSyste
         Assert-BastionNoSystemChange -Except $script:LoggingOnly
     }
 
+    It "review 5: DNS with no adapter to change: no 'DNS/DoH were applied' line and no stray True" {
+        foreach ($k in @($script:Sections.Keys)) { $script:Sections[$k] = $false }
+        $script:Sections["DNS"] = $true
+        $script:DnsProviderId = "Quad9"
+        $script:ApplyShown = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { [void]$script:ApplyShown.Add([string]$Object) }
+        Mock Get-RestorePointStatus { Get-NoPointStatus }
+        Mock Read-MenuChoice { "2" }
+        Mock Read-ConfirmYes { $true }
+        Mock Get-BastionDnsAdapters { @() }
+        Mock Clear-DnsClientCache { }
+        $out = @(Invoke-ApplyHardening)
+        ($script:ApplyShown -join "`n") | Should -Not -Match "DNS/DoH were applied" -Because "no adapter was changed"
+        @($out | Where-Object { $_ -is [bool] }).Count | Should -Be 0 -Because "Apply prints no stray True or False"
+        Assert-BastionNoSystemChange -Except ($script:LoggingOnly + "Clear-DnsClientCache")
+    }
+
+    It "review 5: DNS that really changes an adapter says 'DNS/DoH were applied' once, with no stray True" {
+        foreach ($k in @($script:Sections.Keys)) { $script:Sections[$k] = $false }
+        $script:Sections["DNS"] = $true
+        $script:DnsProviderId = "Quad9"
+        $script:ApplyShown = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { [void]$script:ApplyShown.Add([string]$Object) }
+        Mock Get-RestorePointStatus { Get-NoPointStatus }
+        Mock Read-MenuChoice { "2" }
+        Mock Read-ConfirmYes { $true }
+        Mock Get-BastionDnsAdapters { @([PSCustomObject]@{ Name = "Ethernet"; ifIndex = 7; InterfaceGuid = "{11111111-2222-3333-4444-555555555555}" }) }
+        Mock Test-AdapterDnsMatchesProvider { $false }
+        Mock Get-BastionDnsSnapshot { [ordered]@{ CapturedAt = "t"; Version = 2; Adapters = @([ordered]@{ Name = "Ethernet"; InterfaceIndex = 7; Servers = @("192.168.1.1"); WasEmpty = $false; DohEntries = @() }) } }
+        Mock Set-DnsClientServerAddress { }
+        Mock Enable-BastionDnsOverHttpsForAdapter { 0 }
+        Mock Clear-DnsClientCache { }
+        $out = @(Invoke-ApplyHardening)
+        Should -Invoke Set-DnsClientServerAddress -Times 1 -Exactly
+        @($script:ApplyShown | Where-Object { $_ -match "DNS/DoH were applied" }).Count | Should -Be 1
+        @($out | Where-Object { $_ -is [bool] }).Count | Should -Be 0
+        Assert-BastionNoSystemChange -Except ($script:LoggingOnly + "Clear-DnsClientCache" + "Set-DnsClientServerAddress")
+    }
+
     It "does nothing at all when no section is enabled" {
         foreach ($k in @($script:Sections.Keys)) { $script:Sections[$k] = $false }
         Mock Get-RestorePointStatus { Get-NoPointStatus }
