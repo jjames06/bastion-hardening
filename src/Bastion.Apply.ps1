@@ -1799,13 +1799,16 @@ function Invoke-ApplyHardening {
                         if ($check.Ok) {
                             $loc = Join-Path $check.Path $appName
                             try {
-                                if (-not (Test-Path -LiteralPath $check.Path)) {
-                                    New-BastionInstallRootFolder -Path $check.Path
-                                }
+                                # Creates what is missing with protected permissions, then checks
+                                # the whole path again right before the install (16.0.2 review 3:
+                                # no "does it exist" test followed by a separate create).
+                                New-BastionInstallRootFolder -Path $check.Path
                             } catch {
-                                Write-Status ("Could not create {0} ({1}); {2} uses its default location." -f $check.Path, $_.Exception.Message, $appName) "Warn"
+                                Write-Status ("{0} uses its default location, because {1}." -f $appName, $_.Exception.Message) "Warn"
                                 $loc = $null
                             }
+                        } else {
+                            Write-Status ("{0} uses its default location: the saved install folder {1} is not allowed ({2})." -f $appName, $root, $check.Reason) "Warn"
                         }
                     }
                     if (Install-BastionCatalogApp -AppName $appName -LocationPath $loc) {

@@ -155,6 +155,29 @@ Describe "Static checks on src" {
         }
         $offenders | Should -BeNullOrEmpty -Because "rename the local variable (behaviour-neutral)"
     }
+
+    It "never assigns a local variable that differs from a parameter only in letter case (review 3 blocker)" {
+        # PowerShell variable names ignore case: "$writeMask = ..." overwrote the parameter
+        # $WriteMask and refused every custom install folder. Checks src, the bootstrap and tools.
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $script:BastionRepoRoot "src") -Filter "Bastion.*.ps1" | ForEach-Object { $_.FullName })
+        $files += @(Join-Path $script:BastionRepoRoot "Bastion-Hardening.ps1")
+        $files += @(Get-ChildItem -LiteralPath (Join-Path $script:BastionRepoRoot "tools") -Filter "*.ps1" | ForEach-Object { $_.FullName })
+        Get-BastionCaseCollisions -Paths $files | Should -BeNullOrEmpty -Because "rename the local (for example `$mask), never reuse a parameter name in another case"
+    }
+
+    It "the case check finds the 16.0.2 blocker pattern (self-test on a sample)" {
+        $sample = Join-Path $TestDrive "case-sample.ps1"
+        Set-Content -LiteralPath $sample -Value @(
+            'function Get-Sample { param([int64]$WriteMask = 0)',
+            '    $writeMask = 6',
+            '    foreach ($writemask in 1) { }',
+            '    $WriteMask = 1',
+            '    $other = 2',
+            '}')
+        $hits = @(Get-BastionCaseCollisions -Paths @($sample))
+        $hits.Count | Should -Be 2
+        $hits[0] | Should -Match ([regex]::Escape('case-sample.ps1:2 $writeMask (parameter $WriteMask of Get-Sample)'))
+    }
 }
 
 Describe "Sandbox path checks" {

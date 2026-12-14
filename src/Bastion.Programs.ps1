@@ -347,7 +347,7 @@ function Test-SafeInstallRoot {
             $fullNorm.StartsWith($pr + '\', [StringComparison]::OrdinalIgnoreCase)) { $underPublic = $true }
     }
     if ($underPublic) {
-        return [PSCustomObject]@{ Ok = $false; Reason = ("{0} is inside C:\Users\Public, which every account on this PC can change; choose a folder such as {1}BastionApps, or 0 for the vendor default" -f $fullNorm, $fullNorm.Substring(0, 3)); Path = $null }
+        return [PSCustomObject]@{ Ok = $false; Reason = ("{0} is inside C:\Users\Public, which every account on this PC can change; {1}" -f $fullNorm, (Get-BastionInstallInsteadText -Drive $fullNorm.Substring(0, 2))); Path = $null }
     }
     $problem = Get-BastionInstallPathProblem -Path $fullNorm
     if ($problem) {
@@ -388,21 +388,46 @@ function Get-BastionInstallPathProblem {
               - lets any other account create, change or delete files or folders in it, or
                 change its permissions (Allow rules for write or append data, delete,
                 delete child, change permissions, take ownership, generic write or all).
-            On the drive root itself "create folders" is not counted: Windows gives that to
-            Authenticated Users on every drive, and a new folder there is checked on its own.
-            Folders that do not exist yet are not checked; Bastion creates the install folder
-            itself with locked permissions (New-BastionInstallRootFolder).
+            WHICH RIGHTS COUNT (16.0.2 review 3):
+              - The install folder itself (when it exists): every right above, because whoever
+                can add a file or folder in it can put a program or a DLL where apps load it.
+              - A folder ABOVE it (and the drive root): only rights that let another account
+                take the install folder away or replace it: delete (not on a drive root, which
+                cannot be renamed), delete child, change permissions, take ownership, generic
+                write or all. "Create files" and "create folders" in a parent do not count: they
+                let an account add things NEXT TO the install folder, not change it. Windows
+                gives Authenticated Users "create folders" on C:\ and "Modify" on the root (only)
+                of most other drives; neither lets them rename or change a folder Bastion
+                created there with its own protected permissions (renaming needs delete on that
+                folder or delete child on the parent; Microsoft, "File Security and Access
+                Rights", learn.microsoft.com, read December 14, 2026).
+            Folders that do not exist yet are not checked here; New-BastionInstallRootFolder
+            creates each one with protected permissions and checks the whole path again.
       WHY: Apps are installed by an administrator. If a standard account can change the
             folder, it can swap a program file, and the next time an administrator starts that
             program the standard account's code runs as administrator (16.0.2 review 2, S7).
       RETURN: [string] reason (plain words, names the folder and what to choose instead) or
             $null. A folder whose permissions cannot be read is refused.
     #>
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [switch]$NoSuggestion)
     $full = $Path.TrimEnd('\')
     if ($full -notmatch '^[A-Za-z]:') { return ("{0} is not a folder on a drive of this PC" -f $Path) }
     $drive = $full.Substring(0, 2)
-    $instead = ("choose a folder that only administrators can change, such as {0}\BastionApps (a new folder Bastion creates), or 0 for the vendor default" -f $drive)
+    # The message ends with a folder to use instead. That folder is checked too, which takes a
+    # few permission reads, so it is only worked out when this folder is refused (the marker is
+    # replaced at the end). Checking the suggestion itself uses -NoSuggestion (no loop).
+    $instead = "<<BASTION-INSTEAD>>"
+    $problem = Get-BastionInstallPathProblemRaw -FullPath $full -DriveName $drive -InsteadText $instead
+    if (-not $problem) { return $null }
+    $fill = "choose another folder, or 0 for the vendor default"
+    if (-not $NoSuggestion) { $fill = Get-BastionInstallInsteadText -Drive $drive -Exclude $full }
+    return $problem.Replace($instead, $fill)
+}
+
+function Get-BastionInstallPathProblemRaw {
+    <# The checks of Get-BastionInstallPathProblem (see there); Instead ends each message. #>
+    param([string]$FullPath, [string]$DriveName, [string]$InsteadText)
+    $full = $FullPath; $drive = $DriveName; $instead = $InsteadText
     $parts = @($full.Substring(2) -split '\\' | Where-Object { $_ })
     $chain = [System.Collections.Generic.List[string]]::new()
     [void]$chain.Add($drive + '\')
@@ -410,10 +435,15 @@ function Get-BastionInstallPathProblem {
     foreach ($seg in $parts) { $acc = $acc + '\' + $seg; [void]$chain.Add($acc) }
     $me = Get-BastionElevatedUserSid
     $trusted = @(); if ($me) { $trusted = @($me) }
-    # Write data, append data (create folders), delete child, delete, change permissions,
-    # take ownership, generic write, generic all.
-    $folderMask = [int64](0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
-    $rootMask = [int64]($folderMask -band (-bnot [int64]0x4) -band (-bnot [int64]0x10000))
+    # The install folder itself: write data (add file), append data (add folder), delete child,
+    # delete, change permissions, take ownership, generic write, generic all.
+    $leafMask = [int64](0x2 -bor 0x4 -bor 0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    # A folder above it: only what lets an account remove, rename or re-permission what is below
+    # (delete, delete child, change permissions, take ownership, generic write, generic all).
+    $parentMask = [int64](0x40 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    # The drive root cannot be renamed or deleted, so "delete" on it does not count.
+    $rootMask = [int64]($parentMask -band (-bnot [int64]0x10000))
+    $lastIndex = $chain.Count - 1
     for ($i = 0; $i -lt $chain.Count; $i++) {
         $p = $chain[$i]
         if (-not (Test-Path -LiteralPath $p)) { break }
@@ -428,7 +458,7 @@ function Get-BastionInstallPathProblem {
         if (-not $item.PSIsContainer) {
             return ("{0} is a file, not a folder; {1}" -f $p, $instead)
         }
-        $mask = $(if ($i -eq 0) { $rootMask } else { $folderMask })
+        $mask = $(if ($i -eq $lastIndex -and $i -gt 0) { $leafMask } elseif ($i -eq 0) { $rootMask } else { $parentMask })
         try {
             $facts = Get-BastionFileAclFacts -Path $p -WriteMask $mask -TrustedSids $trusted
         } catch {
@@ -447,37 +477,114 @@ function Get-BastionInstallPathProblem {
     return $null
 }
 
+function Get-BastionInstallInsteadText {
+    <#
+    .SYNOPSIS
+      The end of a refusal message: a folder name Bastion would accept on that drive (checked
+      now, never one it would refuse), or only "0 for the vendor default" when none is.
+    .DESCRIPTION
+      Tries X:\BastionApps, then X:\BastionApps2 to X:\BastionApps9, skipping the folder just
+      refused (Exclude). 16.0.2 review 3: the message used to suggest X:\BastionApps even when
+      that exact folder was the one refused.
+    #>
+    param([Parameter(Mandatory)][string]$Drive, [string]$Exclude = "")
+    $d = $Drive.TrimEnd('\').TrimEnd(':') + ':'
+    foreach ($n in @("", "2", "3", "4", "5", "6", "7", "8", "9")) {
+        $cand = "{0}\BastionApps{1}" -f $d, $n
+        if ($Exclude -and $cand.Equals($Exclude.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $p = $null
+        try { $p = Get-BastionInstallPathProblem -Path $cand -NoSuggestion } catch { $p = "unchecked" }
+        if (-not $p) {
+            $isNew = -not (Test-Path -LiteralPath $cand)
+            return ("choose a folder that only administrators can change, such as {0}{1}, or 0 for the vendor default" -f $cand, $(if ($isNew) { " (a new folder Bastion creates)" } else { "" }))
+        }
+    }
+    return "choose 0 for the vendor default (Program Files)"
+}
+
+function Get-BastionSuggestedInstallRoot {
+    <#
+    .SYNOPSIS
+      X:\BastionApps, or the first of X:\BastionApps2 to X:\BastionApps9 that Bastion would
+      accept on that drive. Falls back to X:\BastionApps (the check then says why it is refused).
+    #>
+    param([Parameter(Mandatory)][string]$Drive)
+    $d = $Drive.TrimEnd('\').TrimEnd(':') + ':'
+    foreach ($n in @("", "2", "3", "4", "5", "6", "7", "8", "9")) {
+        $cand = "{0}\BastionApps{1}" -f $d, $n
+        $p = $null
+        try { $p = Get-BastionInstallPathProblem -Path $cand -NoSuggestion } catch { $p = "unchecked" }
+        if (-not $p) { return $cand }
+    }
+    return ("{0}\BastionApps" -f $d)
+}
+
+function Get-BastionUnsafeInstallFolderSteps {
+    <#
+    .SYNOPSIS
+      Plain steps for someone whose programs are ALREADY installed in a folder another account
+      can change (shown with a refusal of a saved or chosen install folder).
+    #>
+    return @(
+        "If programs are already installed in that folder:",
+        "  1. Open Settings > Apps > Installed apps and uninstall the programs in that folder.",
+        "  2. In Bastion, open the Programs menu (main menu 5), set the install location to 0 (vendor default) or the folder suggested above, and run Apply (main menu 8) to install them again.",
+        "  3. Delete the old folder once it is empty.",
+        "Until then, start those programs only from your own account, not with Run as administrator."
+    )
+}
+
 function New-BastionInstallRootFolder {
     <#
     .SYNOPSIS
-      Create an install folder that only administrators can change.
+      Make sure an install folder exists and only administrators can change it; create any
+      missing folder on the way with Program Files style permissions AT CREATION.
     .DESCRIPTION
-      WHAT: New-Item, then the permissions of Program Files: Administrators and SYSTEM full
-            control, Users read and run, nothing inherited from the drive (which would give
-            Authenticated Users "Modify").
-      WHY: A folder made with the drive's inherited permissions can be changed by any
-            account, and Get-BastionInstallPathProblem then refuses it next time (16.0.2 review 2, S7).
-      FAILURE: Throws. If the permissions cannot be set the new, empty folder is removed again.
+      WHAT: Creates each missing folder of the path in turn (drive root first) with
+            New-BastionProtectedDirectory -Kind Install: Administrators and SYSTEM full control,
+            Users read and run, nothing inherited. Then checks the whole path again with
+            Get-BastionInstallPathProblem.
+      WHY (16.0.2 review 3): New-Item -Force created missing parent folders with the drive's
+            inherited permissions (Authenticated Users "Modify" on most drives), and Apply tested
+            "does it exist" and then created it, so another account could create the folder in
+            between. Windows does not fail when a folder already exists, so the final check is
+            what decides: a folder someone else created first is refused, never adopted.
+      FAILURE: Throws with plain words. Folders this call created are removed again (only when
+            they are still empty).
     #>
     param([Parameter(Mandatory)][string]$Path)
-    New-Item -ItemType Directory -Path $Path -Force -ErrorAction Stop | Out-Null
+    $full = $Path.TrimEnd('\')
+    if ($full -notmatch '^[A-Za-z]:\\.') { throw ("{0} is not a folder on a drive of this PC" -f $Path) }
+    $made = [System.Collections.Generic.List[string]]::new()
     try {
-        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
-        $acl.SetAccessRuleProtection($true, $false)
-        foreach ($r in @($acl.Access)) { try { [void]$acl.RemoveAccessRule($r) } catch {} }
-        $inherit = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"
-        $none = [System.Security.AccessControl.PropagationFlags]::None
-        foreach ($sid in @(Get-BastionLockdownSids)) {
-            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", $inherit, $none, "Allow")))
+        $acc = $full.Substring(0, 2)
+        foreach ($seg in @($full.Substring(3) -split '\\' | Where-Object { $_ })) {
+            $acc = $acc + '\' + $seg
+            if (New-BastionProtectedDirectory -Path $acc -Kind Install) { [void]$made.Add($acc) }
         }
-        $users = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")
-        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, "ReadAndExecute", $inherit, $none, "Allow")))
-        $acl.SetOwner((Get-BastionLockdownSids)[1])
-        Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
     } catch {
         $why = $_.Exception.Message
-        try { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop } catch {}
-        throw ("Bastion could not lock the permissions of the new folder {0} ({1})" -f $Path, $why)
+        Remove-BastionEmptyFolders -Paths @($made)
+        throw ("Bastion could not create the folder {0} ({1})" -f $Path, $why)
+    }
+    $problem = Get-BastionInstallPathProblem -Path $full
+    if ($problem) {
+        Remove-BastionEmptyFolders -Paths @($made)
+        throw ("Bastion did not use the folder {0}: {1}" -f $Path, $problem)
+    }
+}
+
+function Remove-BastionEmptyFolders {
+    <# Remove folders Bastion just created, deepest first, only while they are empty. Never throws. #>
+    param([string[]]$Paths)
+    $list = @($Paths | Where-Object { $_ })
+    [array]::Reverse($list)
+    foreach ($p in $list) {
+        try {
+            if ((Test-Path -LiteralPath $p) -and -not (Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Select-Object -First 1)) {
+                Remove-Item -LiteralPath $p -Force -ErrorAction Stop
+            }
+        } catch {}
     }
 }
 
@@ -837,7 +944,7 @@ function Select-InstallRootFromVolumes {
     Write-Host ("  {0}" -f $PromptTitle) -ForegroundColor Cyan
     Write-Host "   0. System default (vendor / Program Files)  [recommended unless you need another drive]" -ForegroundColor Green
     for ($i = 0; $i -lt $vols.Count; $i++) {
-        Write-Host ("  {0,2}. {1}  {2}  Free {3} GB  (uses {1}BastionApps)" -f ($i + 1), $vols[$i].Root, $vols[$i].Label, $vols[$i].FreeGB)
+        Write-Host ("  {0,2}. {1}  {2}  Free {3} GB  (uses {4})" -f ($i + 1), $vols[$i].Root, $vols[$i].Label, $vols[$i].FreeGB, (Get-BastionSuggestedInstallRoot -Drive $vols[$i].Root))
     }
     Write-Host ("  {0,2}. Custom path under a listed drive" -f ($vols.Count + 1))
     $valid = @("0") + (1..($vols.Count + 1) | ForEach-Object { "$_" })
@@ -845,10 +952,11 @@ function Select-InstallRootFromVolumes {
     $n = [int]$c
     if ($n -eq 0) { return $null }
     if ($n -ge 1 -and $n -le $vols.Count) {
-        $suggested = Join-Path ($vols[$n - 1].Root.TrimEnd('\')) "BastionApps"
+        $suggested = Get-BastionSuggestedInstallRoot -Drive $vols[$n - 1].Root
         $check = Test-SafeInstallRoot -Path $suggested -AllowedVolumes $vols
         if ($check.Ok) { return $check.Path }
         Write-Host ("  Rejected: {0}" -f $check.Reason) -ForegroundColor Red
+        foreach ($line in @(Get-BastionUnsafeInstallFolderSteps)) { Write-Host ("  {0}" -f $line) -ForegroundColor Yellow }
         return $null
     }
     Write-Host ""
@@ -888,6 +996,7 @@ function Select-InstallRootFromVolumes {
             return $check.Path
         }
         Write-Host ("  Rejected: {0}" -f $check.Reason) -ForegroundColor Red
+        foreach ($line in @(Get-BastionUnsafeInstallFolderSteps)) { Write-Host ("  {0}" -f $line) -ForegroundColor Yellow }
         Write-Host "  Try again using an example above, pick a listed drive option, or blank to cancel." -ForegroundColor Yellow
     }
     Write-Host "  Too many invalid attempts - cancelled." -ForegroundColor Red

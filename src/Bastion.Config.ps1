@@ -681,6 +681,122 @@ function Get-BastionLockdownSids {
 }
 
 # -----------------------------------------------------------------------------
+# Folders and files created with locked permissions AT CREATION (16.0.2 review 3)
+# -----------------------------------------------------------------------------
+# Creating a folder or file with the default (inherited) permissions and locking it afterwards
+# leaves a moment in which a standard account can open it, and a handle it opens then keeps the
+# rights it was given even after Bastion changes the permissions. So Bastion passes the final
+# permissions to Windows in the create call itself (CreateDirectory / CreateFile with a security
+# descriptor), and never adopts a folder that already existed without checking it.
+
+function New-BastionFolderSecurity {
+    <#
+    .SYNOPSIS
+      The permissions Bastion gives a folder it creates, as a DirectorySecurity object.
+    .DESCRIPTION
+      Kind Data: SYSTEM and Administrators full control, nothing else (the data folder).
+      Kind Install: the same plus Users read and run (like Program Files), for install folders.
+      Inheritance from the parent is off; new files and folders inside inherit these rules.
+      The owner is Administrators.
+    #>
+    param([ValidateSet("Data", "Install")][string]$Kind = "Data")
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"
+    $none = [System.Security.AccessControl.PropagationFlags]::None
+    $sids = @(Get-BastionLockdownSids)
+    foreach ($sid in $sids) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", $inherit, $none, "Allow")))
+    }
+    if ($Kind -eq "Install") {
+        $users = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($users, "ReadAndExecute", $inherit, $none, "Allow")))
+    }
+    $sec.SetOwner($sids[1])
+    return $sec
+}
+
+function New-BastionProtectedDirectory {
+    <#
+    .SYNOPSIS
+      Create ONE folder with Bastion's permissions given at creation (New-BastionFolderSecurity).
+    .DESCRIPTION
+      WHAT: The parent must exist. Windows applies the permissions as it creates the folder, so
+            there is no moment with inherited permissions.
+      WHY: See the section comment above.
+      NOTE: Windows does not fail when the folder already exists (and then changes nothing), so
+            the caller must check the folder afterwards. RETURN says whether it existed before.
+      RETURN: $true when this call created it, $false when it was already there. Throws on failure.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [ValidateSet("Data", "Install")][string]$Kind = "Data")
+    if (Test-Path -LiteralPath $Path) { return $false }
+    $sec = New-BastionFolderSecurity -Kind $Kind
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+        [void][System.IO.Directory]::CreateDirectory($Path, $sec)
+    } else {
+        [void][System.IO.FileSystemAclExtensions]::CreateDirectory($sec, $Path)
+    }
+    return $true
+}
+
+function New-BastionProtectedFileStream {
+    <#
+    .SYNOPSIS
+      Create a NEW file (fails if the name exists) with SYSTEM and Administrators full control
+      only, given at creation, and return the open stream for writing.
+    .DESCRIPTION
+      WHY: Out-File then Set-Acl left the new record readable and writable through its inherited
+            permissions until Set-Acl ran. CreateNew also means Bastion never writes into a file
+            someone else put there first.
+      RETURN: [System.IO.FileStream] opened for writing, no sharing. The caller disposes it.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $sec = New-Object System.Security.AccessControl.FileSecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $sids = @(Get-BastionLockdownSids)
+    foreach ($sid in $sids) {
+        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, "FullControl", "Allow")))
+    }
+    $sec.SetOwner($sids[1])
+    $rights = [System.Security.AccessControl.FileSystemRights]"Write, ReadData, Synchronize"
+    if ($PSVersionTable.PSEdition -eq "Desktop") {
+        return (New-Object System.IO.FileStream($Path, [System.IO.FileMode]::CreateNew, $rights, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::None, $sec))
+    }
+    return [System.IO.FileSystemAclExtensions]::Create((New-Object System.IO.FileInfo($Path)), [System.IO.FileMode]::CreateNew, $rights, [System.IO.FileShare]::None, 4096, [System.IO.FileOptions]::None, $sec)
+}
+
+function Write-BastionProtectedNewFile {
+    <#
+    .SYNOPSIS
+      Write Content (UTF-8, no byte order mark) to a NEW file created with locked permissions,
+      flushed to disk before it returns. Throws if the file exists or the write fails; a file
+      this call created but could not finish is removed again.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Content)
+    $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Content)
+    $fs = New-BastionProtectedFileStream -Path $Path
+    $ok = $false
+    try {
+        $fs.Write($bytes, 0, $bytes.Length)
+        $fs.Flush($true)
+        $ok = $true
+    } finally {
+        $fs.Dispose()
+        if (-not $ok) { try { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop } catch {} }
+    }
+}
+
+function Get-BastionStreamSecurity {
+    <#
+    .SYNOPSIS
+      The permissions of an OPEN file, read from its handle (not by path again).
+    #>
+    param([Parameter(Mandatory)][System.IO.FileStream]$Stream)
+    if ($PSVersionTable.PSEdition -eq "Desktop") { return $Stream.GetAccessControl() }
+    return [System.IO.FileSystemAclExtensions]::GetAccessControl($Stream)
+}
+
+# -----------------------------------------------------------------------------
 # Record trust: who owns a record file, and who else can change it (16.0.2)
 # -----------------------------------------------------------------------------
 
@@ -703,16 +819,23 @@ function Get-BastionFileAclFacts {
             file itself and are skipped. Deny rules never add rights and are skipped.
             WriteMask (optional) replaces that list of rights, for folders (see
             Get-BastionInstallPathProblem). TrustedSids (optional) are added to the accounts
-            that are not counted.
+            that are not counted. Security (optional) is a permission object Bastion already
+            read from an open handle (Read-BastionTrustedRecordText); Get-Acl is then not called.
+      NOTE (16.0.2 review 3, blocker): PowerShell variable names ignore case. The local mask is
+            "$mask", never "$writeMask": that name IS the parameter $WriteMask, and assigning it
+            threw away every caller's mask (the system drive root then counted as writable, so
+            every custom install folder was refused). tests/SafetyNet.Tests.ps1 fails on any
+            local variable that differs from a parameter only in case.
       RETURN: PSCustomObject @{ OwnerSid = [string] or $null; Writers = [string[]] SIDs }.
             Throws when the ACL cannot be read (the caller treats that as not trusted).
     #>
-    param([Parameter(Mandatory)][string]$Path, [int64]$WriteMask = 0, [string[]]$TrustedSids = @())
-    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    param([Parameter(Mandatory)][string]$Path, [int64]$WriteMask = 0, [string[]]$TrustedSids = @(), $Security = $null)
+    $acl = $Security
+    if ($null -eq $acl) { $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop }
     $owner = $null
     try { $owner = [string]$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value } catch { $owner = $null }
-    $writeMask = [int64](0x2 -bor 0x4 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
-    if ($WriteMask -gt 0) { $writeMask = $WriteMask }
+    $mask = [int64](0x2 -bor 0x4 -bor 0x40000 -bor 0x80000 -bor 0x40000000 -bor 0x10000000)
+    if ($WriteMask -gt 0) { $mask = $WriteMask }
     $trusted = @($script:BastionTrustedRecordSids) + @($TrustedSids | Where-Object { $_ })
     $writers = [System.Collections.Generic.List[string]]::new()
     foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
@@ -721,7 +844,7 @@ function Get-BastionFileAclFacts {
         if (([int]$rule.PropagationFlags -band [int][System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
         $rights = [int64]([int]$rule.FileSystemRights)
         if ($rights -lt 0) { $rights = $rights + 4294967296 }
-        if (($rights -band $writeMask) -eq 0) { continue }
+        if (($rights -band $mask) -eq 0) { continue }
         $sid = [string]$rule.IdentityReference.Value
         if ($trusted -contains $sid) { continue }
         if (-not $writers.Contains($sid)) { [void]$writers.Add($sid) }

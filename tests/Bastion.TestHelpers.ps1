@@ -117,6 +117,11 @@ $script:BastionReviewedStaticCalls = @{
     "[System.IO.Path]::GetFullPath"                           = "pure"
     "[System.Management.ManagementDateTimeConverter]::ToDateTime" = "pure"
     "[System.Net.IPAddress]::TryParse"                        = "pure"
+    "[array]::Reverse"                                        = "pure (in-memory list)"
+    "[System.IO.Directory]::CreateDirectory"                  = "New-BastionProtectedDirectory only (Windows PowerShell 5.1): one folder with its permissions given at creation; data folder (TestDrive in tests) or an install folder (TestDrive in tests/RealAcl.Tests.ps1)"
+    "[System.IO.FileSystemAclExtensions]::CreateDirectory"    = "New-BastionProtectedDirectory only (PowerShell 7): same as above"
+    "[System.IO.FileSystemAclExtensions]::Create"             = "New-BastionProtectedFileStream only (PowerShell 7): a NEW record file with locked permissions in the Bastion data folder (TestDrive in tests)"
+    "[System.IO.FileSystemAclExtensions]::GetAccessControl"   = "read: permissions of an open record file (PowerShell 7)"
     "[System.IO.File]::Replace"                               = "Write-BastionRecordFileAtomic only: swaps a temporary file into a record path in the Bastion data folder (TestDrive in tests)"
     "[System.IO.File]::Move"                                  = "Write-BastionRecordFileAtomic only: same folder as above, temporary file to record, or backup name back to record after a failed Replace"
     "[System.Security.Principal.WindowsIdentity]::GetCurrent" = "read: the account running Bastion (Get-BastionElevatedUserSid)"
@@ -411,6 +416,62 @@ function Assert-BastionNoSystemChange {
 }
 
 # -----------------------------------------------------------------------------
+# Case collisions (16.0.2 review 3 blocker)
+# -----------------------------------------------------------------------------
+
+function Get-BastionCaseCollisions {
+    <#
+    .SYNOPSIS
+      Every place a function assigns a variable whose name equals one of its parameters except
+      for letter case (for example "$writeMask = ..." in a function with "$WriteMask").
+    .DESCRIPTION
+      PowerShell variable names ignore case, so that assignment overwrites the parameter. In
+      Get-BastionFileAclFacts it threw away every caller's folder mask and made every custom
+      install folder fail. Assignments (including "[int]$x = ..."), foreach loop variables and
+      the parameters of nested functions are checked; a nested function is checked on its own.
+      PSScriptAnalyzer has no rule for this, so it is a test.
+    .OUTPUTS
+      [string[]] "file:line `$local (parameter `$Param of Function)".
+    #>
+    param([Parameter(Mandatory)][string[]]$Paths)
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($file in $Paths) {
+        $tokens = $null; $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+        $functions = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+        foreach ($f in $functions) {
+            $params = @()
+            if ($f.Parameters) { $params += @($f.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+            if ($f.Body.ParamBlock) { $params += @($f.Body.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+            if ($params.Count -eq 0) { continue }
+            $owned = $f.Body.FindAll({ param($n)
+                    $n -is [System.Management.Automation.Language.AssignmentStatementAst] -or
+                    $n -is [System.Management.Automation.Language.ForEachStatementAst] }, $true)
+            foreach ($n in $owned) {
+                # Skip nodes inside a nested function: that function is checked on its own.
+                $p = $n.Parent; $nested = $false
+                while ($p -and $p -ne $f) { if ($p -is [System.Management.Automation.Language.FunctionDefinitionAst]) { $nested = $true; break }; $p = $p.Parent }
+                if ($nested) { continue }
+                $v = $null
+                if ($n -is [System.Management.Automation.Language.ForEachStatementAst]) { $v = $n.Variable } else {
+                    $left = $n.Left
+                    if ($left -is [System.Management.Automation.Language.ConvertExpressionAst]) { $left = $left.Child }
+                    if ($left -is [System.Management.Automation.Language.VariableExpressionAst]) { $v = $left }
+                }
+                if ($null -eq $v) { continue }
+                $name = $v.VariablePath.UserPath
+                foreach ($pn in $params) {
+                    if ($name -ieq $pn -and $name -cne $pn) {
+                        [void]$out.Add(("{0}:{1} `${2} (parameter `${3} of {4})" -f (Split-Path -Leaf $file), $n.Extent.StartLineNumber, $name, $pn, $f.Name))
+                    }
+                }
+            }
+        }
+    }
+    return @($out)
+}
+
+# -----------------------------------------------------------------------------
 # Data directory under TestDrive
 # -----------------------------------------------------------------------------
 
@@ -433,13 +494,16 @@ function Set-BastionTestDataDirectory {
       also runs the real reader on a TestDrive file. The legacy flat folder Bastion copies from
       (normally C:\Temp) is moved into the sandbox as well.
     #>
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [switch]$RealAclReader)
     if (-not (Test-BastionPathInSandbox -Path $Path)) { throw "Refusing a data directory outside TestDrive: $Path" }
     if ((Split-Path -Leaf $Path) -ne "Bastion") { throw "Test data directory leaf must be Bastion (see help)" }
     if (-not (Test-Path -LiteralPath $Path)) {
         & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $Path -Force | Out-Null
     }
-    Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+    # -RealAclReader (tests/RealAcl.Tests.ps1): keep the real reader, never mock it.
+    if (-not $RealAclReader) {
+        Mock Get-BastionFileAclFacts { [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @() } }
+    }
     $script:BastionLegacyFlatTempDir = Join-Path (Split-Path -Parent $Path) "LegacyFlatTemp"
     Bind-BastionDataPaths -LogDirectory $Path
     foreach ($p in @($script:logFile, $script:undoFile, $script:cveUndoFile, $script:configFile, $script:sessionFile, $script:tempDir)) {

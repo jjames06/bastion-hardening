@@ -166,19 +166,44 @@ Describe "Install folders a standard account could change are refused (review 2,
             Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -Match ([regex]::Escape("could not read who can change the folder D:\Apps (access denied (test))"))
         }
 
-        It "does not count 'create folders' on the drive root, and checks only folders that exist" {
+        It "on the drive root counts only delete child and permission changes (review 3), and checks only folders that exist" {
             $script:Exists = @("D:\")
             Get-BastionInstallPathProblem -Path "D:\New\Apps" | Should -BeNullOrEmpty
             ($script:Masks["D:\"] -band 0x4) | Should -Be 0
-            ($script:Masks["D:\"] -band 0x2) | Should -Be 2
+            ($script:Masks["D:\"] -band 0x2) | Should -Be 0
+            ($script:Masks["D:\"] -band 0x10000) | Should -Be 0
+            ($script:Masks["D:\"] -band 0x40) | Should -Be 0x40
+            ($script:Masks["D:\"] -band 0x40000) | Should -Be 0x40000
             $script:Masks.ContainsKey("D:\New") | Should -BeFalse
         }
 
-        It "counts 'create folders' and 'delete' on every folder below the root" {
-            Get-BastionInstallPathProblem -Path "D:\Apps" | Should -BeNullOrEmpty
-            ($script:Masks["D:\Apps"] -band 0x4) | Should -Be 4
+        It "on a parent folder counts delete but not create files or folders; on the install folder counts everything" {
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -BeNullOrEmpty
+            ($script:Masks["D:\Apps"] -band 0x6) | Should -Be 0
             ($script:Masks["D:\Apps"] -band 0x10000) | Should -Be 0x10000
             ($script:Masks["D:\Apps"] -band 0x40) | Should -Be 0x40
+            ($script:Masks["D:\Apps\Tools"] -band 0x6) | Should -Be 6
+            ($script:Masks["D:\Apps\Tools"] -band 0x10040) | Should -Be 0x10040
+        }
+
+        It "never suggests the folder it just refused (review 3)" {
+            $script:Exists = @("D:\", "D:\BastionApps")
+            $script:Facts["D:\BastionApps"] = [PSCustomObject]@{ OwnerSid = "S-1-5-21-1-2-3-1001"; Writers = @() }
+            $r = Get-BastionInstallPathProblem -Path "D:\BastionApps"
+            $r | Should -Match ([regex]::Escape("such as D:\BastionApps2 (a new folder Bastion creates)"))
+            $r | Should -Not -Match ([regex]::Escape("such as D:\BastionApps,"))
+            $r | Should -Not -Match ([regex]::Escape("such as D:\BastionApps "))
+        }
+
+        It "suggests only the vendor default when no BastionApps name on that drive is allowed" {
+            $script:Facts["D:\"] = [PSCustomObject]@{ OwnerSid = "S-1-5-32-544"; Writers = @("S-1-5-11") }
+            Get-BastionInstallPathProblem -Path "D:\Apps\Tools" | Should -Match ([regex]::Escape("choose 0 for the vendor default (Program Files)"))
+        }
+
+        It "the picker suggests the first BastionApps name that is allowed" {
+            $script:Exists = @("D:\", "D:\BastionApps")
+            $script:Facts["D:\BastionApps"] = [PSCustomObject]@{ OwnerSid = "S-1-5-21-1-2-3-1001"; Writers = @() }
+            Get-BastionSuggestedInstallRoot -Drive "D:\" | Should -Be "D:\BastionApps2"
         }
     }
 
@@ -214,25 +239,35 @@ Describe "Install folders a standard account could change are refused (review 2,
         }
     }
 
-    Context "New-BastionInstallRootFolder" {
-        It "creates the folder with Program Files style permissions (nothing inherited)" {
-            $script:SetAclSeen = $null
-            Mock Set-Acl { $script:SetAclSeen = $AclObject }
-            $p = Join-Path $TestDrive "NewRoot"
-            New-BastionInstallRootFolder -Path $p
-            Test-Path -LiteralPath $p | Should -BeTrue
-            $script:SetAclSeen | Should -Not -BeNullOrEmpty
-            $script:SetAclSeen.AreAccessRulesProtected | Should -BeTrue
-            $rules = @($script:SetAclSeen.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
+    Context "New-BastionInstallRootFolder (permissions at creation: tests/RealAcl.Tests.ps1)" {
+        It "asks for Program Files style permissions (Users read and run, nothing inherited)" {
+            $sec = New-BastionFolderSecurity -Kind Install
+            $sec.AreAccessRulesProtected | Should -BeTrue
+            $rules = @($sec.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))
             @($rules | ForEach-Object { $_.IdentityReference.Value } | Sort-Object) | Should -Be @("S-1-5-18", "S-1-5-32-544", "S-1-5-32-545")
             ([string]@($rules | Where-Object { $_.IdentityReference.Value -eq "S-1-5-32-545" })[0].FileSystemRights) | Should -Match "ReadAndExecute"
-            $script:SetAclSeen.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
+            $sec.GetOwner([System.Security.Principal.SecurityIdentifier]).Value | Should -Be "S-1-5-32-544"
         }
 
-        It "removes the new folder again and says so when the permissions cannot be set" {
-            Mock Set-Acl { throw "denied (test)" }
-            $p = Join-Path $TestDrive "NewRoot2"
-            { New-BastionInstallRootFolder -Path $p } | Should -Throw "*could not lock the permissions of the new folder*denied (test)*"
+        It "creates every missing folder through the protected create, never New-Item -Force" {
+            $script:Made = [System.Collections.Generic.List[string]]::new()
+            Mock New-BastionProtectedDirectory { [void]$script:Made.Add($Path); $true }
+            Mock Get-BastionInstallPathProblem { $null }
+            Mock New-Item { throw "New-Item must not be used here (test)" }
+            New-BastionInstallRootFolder -Path "D:\A\B\Apps"
+            @($script:Made) | Should -Be @("D:\A", "D:\A\B", "D:\A\B\Apps")
+        }
+
+        It "says what happened, in plain words, when a folder cannot be created" {
+            Mock New-BastionProtectedDirectory { throw "denied (test)" }
+            { New-BastionInstallRootFolder -Path (Join-Path $TestDrive "NewRoot2") } | Should -Throw "*could not create the folder*denied (test)*"
+        }
+
+        It "refuses, and removes what it made, when the finished path fails the check" {
+            $p = Join-Path $TestDrive "NewRoot3"
+            Mock New-BastionProtectedDirectory { if (Test-Path -LiteralPath $Path) { return $false }; & (Get-Command -Name New-Item -CommandType Cmdlet) -ItemType Directory -Path $Path | Out-Null; $true }
+            Mock Get-BastionInstallPathProblem { "Users can change the folder (test)" }
+            { New-BastionInstallRootFolder -Path $p } | Should -Throw "*did not use the folder*Users can change the folder (test)*"
             Test-Path -LiteralPath $p | Should -BeFalse
         }
     }
