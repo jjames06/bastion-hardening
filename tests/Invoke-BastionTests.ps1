@@ -26,7 +26,8 @@ param(
 $ErrorActionPreference = "Stop"
 Import-Module Pester -MinimumVersion 5.5.0 -ErrorAction Stop
 
-$allowSystem = ($env:GITHUB_ACTIONS -eq "true") -or ($env:BASTION_TESTS_ALLOW_SYSTEM -eq "1")
+# Same gate as Test-BastionSystemTestsAllowed: a GitHub-hosted runner, or the explicit opt-in.
+$allowSystem = (($env:GITHUB_ACTIONS -eq "true") -and ($env:RUNNER_ENVIRONMENT -eq "github-hosted")) -or ($env:BASTION_TESTS_ALLOW_SYSTEM -eq "1")
 $cfg = New-PesterConfiguration
 $cfg.Run.Path = $PSScriptRoot
 $cfg.Run.Exit = $true

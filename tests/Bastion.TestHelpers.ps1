@@ -128,12 +128,15 @@ $script:BastionReviewedStaticCalls = @{
 function Test-BastionSystemTestsAllowed {
     <#
     .SYNOPSIS
-      True only on GitHub Actions or when the operator set BASTION_TESTS_ALLOW_SYSTEM=1.
+      True only on a GitHub-hosted Actions runner, or when the operator set BASTION_TESTS_ALLOW_SYSTEM=1.
     .DESCRIPTION
       System-tagged tests run Dry Run, Apply and Undo code paths (fully mocked). They are
-      written for disposable CI runners. Tests never set the variable themselves.
+      written for disposable CI runners. A self-hosted runner may be a real PC, so
+      GITHUB_ACTIONS alone is not enough: RUNNER_ENVIRONMENT must be github-hosted.
+      Tests never set the variables themselves.
     #>
-    return (($env:GITHUB_ACTIONS -eq "true") -or ($env:BASTION_TESTS_ALLOW_SYSTEM -eq "1"))
+    $hosted = ($env:GITHUB_ACTIONS -eq "true") -and ($env:RUNNER_ENVIRONMENT -eq "github-hosted")
+    return ($hosted -or ($env:BASTION_TESTS_ALLOW_SYSTEM -eq "1"))
 }
 
 function Get-BastionBootstrapModuleOrder {
