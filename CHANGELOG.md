@@ -43,7 +43,8 @@ Level Authentication, "finish it yourself" banners, Windows-protected (DPAPI) un
 known CVE fixes, a locked-down Bastion data folder, and faster scans. If you downloaded 16.0
 between 23 and 27 September 2026, you have the earlier build; 16.0.1 includes everything.
 Replacing a published zip without a new version number should not have happened. Our release
-rules now forbid it: every change ships as a new version with its own changelog entry.
+rules now forbid it, and GitHub now locks every published Bastion release so its files cannot
+be changed: every change ships as a new version with its own changelog entry.
 
 ## 16.0 - 2026-09-23
 
