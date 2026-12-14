@@ -26,6 +26,9 @@ recommended.
   Linux line endings, not a change to the code. The official release zip was not affected.
 - The release zip now uses standard folder separators, so it extracts correctly with any
   zip tool, not only Windows Explorer.
+- If Bastion's files are damaged or incomplete, Bastion now says in plain words that it stopped
+  before changing anything, and shows the three steps to fix it, including where to download
+  a fresh copy. The technical details are still shown below for support.
 
 ### Changed
 - The release build now checks every file against its integrity hash and test-loads the
