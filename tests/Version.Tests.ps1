@@ -91,3 +91,41 @@ Describe "Version consistency" {
         (Read-RepoText "Bastion-Hardening.ps1") | Should -Match ("Version {0} FINAL" -f [regex]::Escape($script:Version))
     }
 }
+
+Describe "Release workflow never publishes (review 3, item 8)" {
+    BeforeAll { $script:Rel = Read-RepoText ".github/workflows/release.yml" }
+
+    It "runs only on a pushed v* tag" {
+        $script:Rel | Should -Match "(?m)^on:\s*\n\s+push:\s*\n\s+tags: \['v\*'\]\s*$"
+        $script:Rel | Should -Not -Match "(?m)^\s+(pull_request|workflow_dispatch|schedule|branches):"
+    }
+
+    It "creates a draft only and never publishes, edits or deletes a release" {
+        $script:Rel | Should -Match "gh release create .*--draft"
+        $script:Rel | Should -Not -Match "gh release (edit|delete|upload)"
+        $script:Rel | Should -Not -Match "draft=false|--draft=false|make_latest|--latest"
+    }
+
+    It "refuses a tag whose release already exists (never replaces a published file)" {
+        $script:Rel | Should -Match "already exists"
+    }
+
+    It "pins every action by a full commit SHA" {
+        $uses = @([regex]::Matches($script:Rel, '(?m)^\s*(-\s*)?uses:\s*(\S+)') | ForEach-Object { $_.Groups[2].Value })
+        $uses.Count | Should -BeGreaterThan 0
+        foreach ($u in $uses) { $u | Should -Match '^[\w.-]+/[\w.-]+@[0-9a-f]{40}$' }
+    }
+
+    It "is read-only by default and grants write only to the draft job" {
+        $script:Rel | Should -Match "(?m)^permissions:\s*\n\s+contents: read"
+        @([regex]::Matches($script:Rel, '(?m)^\s+contents: write\s*$')).Count | Should -Be 1
+    }
+
+    It "checks the tag against ScriptVersion, runs the full suite and lint before building" {
+        $script:Rel | Should -Match "does not match ScriptVersion"
+        $script:Rel | Should -Match "Invoke-BastionTests.ps1"
+        $script:Rel | Should -Match "needs: \[version, test, lint\]"
+        $script:Rel | Should -Match "SHA256SUMS.txt"
+        $script:Rel | Should -Match 'tools\\pack-release\.ps1 -OutputDir \$dist -SkipManifestRegen'
+    }
+}
