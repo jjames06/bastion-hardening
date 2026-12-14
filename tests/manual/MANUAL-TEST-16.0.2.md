@@ -422,7 +422,8 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Failed 0. In File Explorer, check that the `.undone-` file is in that folder.
 
     (If Bastion also says it copied older files from `C:\Temp` into `C:\Temp\Bastion`, that is
-    16.0's old folder being moved to the protected one. Write the line down; it is expected.)
+    Bastion copying 16.0's files into its protected folder; the originals stay in `C:\Temp`.
+    Write the line down; it is expected.)
 
 32. **Undo with 16.0.2 and check your change was kept.** Press `9`, `1`, type `YES`. Bastion
     does **not** ask the older-record question again. Then in PowerShell:

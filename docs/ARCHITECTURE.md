@@ -147,7 +147,7 @@ Bootstrap (`Bastion-Hardening.ps1`) always:
 | CVE undo items | Same DPAPI helper (`ItemsProtected`); ACL SYSTEM+Administrators | Same residual risk as LastApply blobs |
 | `Bastion-Config.json` (preferences, custom paths) | Not secret; **ACL SYSTEM+Administrators** on save to reduce casual local reads | Admin/same elevated identity can read; not a credential store |
 | Session / browser-state JSON | Live detection snapshots; file ACL + directory ACL on Bastion-owned folders | Not a vault; ACL reduces casual local reads |
-| Data directory (leaf `Bastion`) | Directory ACL SYSTEM+Administrators with inheritance | Never applied to legacy flat `C:\Temp` |
+| Data directory (leaf `Bastion`) | Directory ACL SYSTEM+Administrators with inheritance | Never applied to a folder not named `Bastion`; 16.0.2 no longer uses flat `C:\Temp` |
 | Browser enterprise policies | Written outside Bastion data dir when you use menu 6 | Standard Windows policy visibility |
 
 **Out of scope for Bastion crypto:** protecting against a hostile Administrator on the same box, kernel malware, or offline disk theft without full-disk encryption (BitLocker is the right control there).

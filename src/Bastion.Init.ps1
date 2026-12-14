@@ -47,11 +47,11 @@
 # Core product identity and preferred data root
 # -----------------------------------------------------------------------------
 # LogDirectory is the preferred NEW store root only. After modules load,
-# Resolve-BastionLogDirectory may reuse a writable legacy path (flat C:\Temp)
-# or fall back to ProgramData / LOCALAPPDATA / TEMP when C:\Temp is unusable.
+# Resolve-BastionLogDirectory reuses a writable folder named Bastion that has state, or falls
+# back to ProgramData / LOCALAPPDATA / TEMP. It never uses flat C:\Temp (16.0.2).
 $script:Config = @{
     ScriptVersion = "16.0.2"
-    # Preferred new-store root; Resolve-BastionLogDirectory may reuse legacy C:\Temp or fall back.
+    # Preferred new-store root; Resolve-BastionLogDirectory may reuse another Bastion folder or fall back.
     LogDirectory  = "C:\Temp\Bastion"
     # Windows Event Log source name used by Write-Log (Application log).
     EventSource   = "BastionHardening"

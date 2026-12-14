@@ -27,20 +27,34 @@ Bastion picks the first **writable** location that works. If Bastion state files
 ### Prefer existing Bastion state (if present and writable)
 
 1. `C:\Temp\Bastion`
-2. `C:\Temp` (legacy flat layout from older builds)
-3. `%ProgramData%\Bastion`
-4. `%LOCALAPPDATA%\Bastion`
-5. `%TEMP%\Bastion` (last; can be wiped by Disk Cleanup)
+2. `%ProgramData%\Bastion`
+3. `%LOCALAPPDATA%\Bastion`
+4. `%TEMP%\Bastion` (last; can be wiped by Disk Cleanup)
+
+From 16.0.2 Bastion never uses the flat `C:\Temp` folder itself (the layout of older builds):
+any signed-in account can write there. Once, Bastion copies `Bastion-Config.json`,
+`Bastion-LastApply.json`, `Bastion-CveUndo.json` and `Bastion-BrowserPolicies-State.json` from
+`C:\Temp` into its data folder, only those that pass the file check below and that the data
+folder does not have yet, and says so. The originals are left in `C:\Temp`.
 
 ### New install (no prior Bastion state)
 
 1. `C:\Temp\Bastion` (preferred durable machine-local path)
 2. `%ProgramData%\Bastion`
 3. `%LOCALAPPDATA%\Bastion`
-4. `C:\Temp` (legacy flat fallback)
-5. `%TEMP%\Bastion` (last resort only)
+4. `%TEMP%\Bastion` (last resort only)
 
-Each candidate is **write-probed** (create folder if needed, write a short temporary file, delete it). If nothing is writable, Bastion warns and will not pretend a store exists.
+Each candidate is **write-probed** (create folder if needed, write a short temporary file, delete it). If nothing is writable, Bastion warns and will not pretend a store exists. During a session the chosen folder is probed once, not on every log line.
+
+### Files Bastion reads must be Bastion's own (16.0.2)
+
+Before Bastion reads `Bastion-LastApply.json`, `Bastion-CveUndo.json` or `Bastion-Config.json`, it checks that the file is owned by Administrators, SYSTEM or TrustedInstaller and that no other account can change it. A file that fails is not used: Bastion says why, Undo and the CVE revert change nothing, Apply moves the file aside (`.untrusted-<time>`, kept for support) and starts a new record. Every value read from a record is then checked (firewall profile values and names, service and firewall group names from Bastion's own lists, DNS addresses, the Remote Desktop value); invalid parts are skipped with a warning.
+
+Bastion writes these files to a temporary file in the same folder first, locks it down, and only then swaps it in, so a failed save leaves the earlier file as it was.
+
+### Undo records from 16.0 and 16.0.1
+
+Those versions kept the undo record after Undo and did not record which account ran Apply. When 16.0.2 finds such a record (or such a CVE undo record) it asks once, before the YES prompt of Apply, Undo or the CVE fixes, whether Undo (or the CVE revert) already ran. **Y** renames it to `.undone-<time>.json` (kept for support) and starts fresh; **N** keeps using it. Only a capital Y or N is accepted.
 
 ---
 
@@ -130,7 +144,7 @@ Full section behavior is documented in the in-app Help (menu **11**) and the mai
 |-----------|--------------|----------------------------|
 | **Windows DPAPI** (`CurrentUser` of the elevating account) + Bastion-fixed entropy | DNS snapshot and RDP host prior in `Bastion-LastApply.json`, and CVE undo **ItemsProtected** in `Bastion-CveUndo.json`, are unreadable as plaintext | Not a password manager; not remote attestation |
 | **File ACL** (SYSTEM + Administrators) | Stops standard local users from reading undo / config / session / browser-state files when ACL apply succeeds | Does not stop a full admin compromise of the same machine/account |
-| **Directory ACL** (same identities, with inheritance) | When the data folder leaf is `Bastion`, new logs and JSON inherit SYSTEM + Administrators | Never applied to legacy flat `C:\Temp` (that would lock the whole temp drive) |
+| **Directory ACL** (same identities, with inheritance) | When the data folder leaf is `Bastion`, new logs and JSON inherit SYSTEM + Administrators | Never applied to a folder not named `Bastion` (16.0.2 no longer uses flat `C:\Temp`) |
 | Same elevating user | Bastion can decrypt and restore (Undo / Network recovery option **4** / Recovery hub **7**) | A different Windows user, or a stolen offline copy without that user profile/keys, cannot decrypt |
 
 If encryption fails on save, Bastion **does not** fall back to writing plaintext DNS, RDP prior, or CVE undo items; the previous file is left unchanged.
