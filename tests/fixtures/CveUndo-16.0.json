@@ -1,0 +1,24 @@
+{
+    "Timestamp":  "2026-09-24T09:30:00.0000000-04:00",
+    "ScriptVersion":  "16.0",
+    "Items":  [
+                  {
+                      "Id":  "WDIGEST",
+                      "Kind":  "RegDword",
+                      "Data":  {
+                                   "Path":  "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest",
+                                   "Name":  "UseLogonCredential",
+                                   "Prior":  1
+                               }
+                  },
+                  {
+                      "Id":  "PRINTNIGHTMARE",
+                      "Kind":  "RegDword",
+                      "Data":  {
+                                   "Path":  "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint",
+                                   "Name":  "RestrictDriverInstallationToAdministrators",
+                                   "Prior":  null
+                               }
+                  }
+              ]
+}

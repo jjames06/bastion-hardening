@@ -32,6 +32,9 @@ Describe "Test-SafeInstallRoot" {
         @{ Path = '"C:\Tools\Portable"'; Expected = "C:\Tools\Portable" }
         @{ Path = "  C:\Program Files\Vendor  "; Expected = "C:\Program Files\Vendor" }
         @{ Path = "D:\"; Expected = "D:" }
+        # Only the Windows folder is blocked, not names that merely start with "Windows".
+        @{ Path = "D:\WindowsApps-Backup"; Expected = "D:\WindowsApps-Backup" }
+        @{ Path = "D:\Games\Windows Tools"; Expected = "D:\Games\Windows Tools" }
     ) {
         $r = Test-SafeInstallRoot -Path $Path -AllowedVolumes $script:Volumes
         $r.Ok | Should -BeTrue -Because $r.Reason
@@ -53,6 +56,14 @@ Describe "Test-SafeInstallRoot" {
         @{ Why = "the recycle bin"; Path = 'D:\$Recycle.Bin\x' }
         @{ Why = "System Volume Information"; Path = "D:\System Volume Information\x" }
         @{ Why = "traversal back into System32"; Path = "D:\..\Windows\System32" }
+        # 16.0.1 and earlier accepted the Windows folder itself and its other subfolders.
+        @{ Why = "the Windows folder itself"; Path = "C:\Windows" }
+        @{ Why = "the Windows folder with a trailing slash"; Path = "C:\Windows\" }
+        @{ Why = "the Windows folder in other letter case"; Path = "c:\WINDOWS" }
+        @{ Why = "Windows\Temp"; Path = "C:\Windows\Temp\Apps" }
+        @{ Why = "Windows\Fonts"; Path = "C:\Windows\Fonts" }
+        @{ Why = "traversal into the Windows folder"; Path = "C:\Apps\..\Windows" }
+        @{ Why = "a Windows folder on another allowed volume"; Path = "D:\Windows" }
     ) {
         $r = Test-SafeInstallRoot -Path $Path -AllowedVolumes $script:Volumes
         $r.Ok | Should -BeFalse

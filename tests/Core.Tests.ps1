@@ -118,6 +118,54 @@ Describe "ConvertTo-BastionSafeHttpsUri" {
     }
 }
 
+Describe "Write-Log with a data folder whose name is not Bastion (legacy flat C:\Temp store)" {
+    # 16.0.1 and earlier: Write-Log -> Ensure-BastionPaths -> Set-BastionSensitiveDirectoryAcl (skip
+    # branch, leaf is not "Bastion") -> Write-Log -> Ensure-BastionPaths ... until PowerShell's call
+    # depth limit throws (caught inside Ensure-BastionPaths). Each log line then cost hundreds of
+    # nested calls and log lines. Ensure-BastionPaths calls Test-BastionDirWritable once per level,
+    # so the mock below counts levels and fails the 6th one: a regression ends after 5 levels
+    # (and fails these tests) instead of running to the call depth limit.
+    BeforeAll {
+        $script:FlatDir = Join-Path $TestDrive "LegacyFlat"
+        New-Item -ItemType Directory -Path $script:FlatDir -Force | Out-Null
+        Bind-BastionDataPaths -LogDirectory $script:FlatDir
+        $script:WritableCalls = 0
+        Mock Test-BastionDirWritable {
+            $script:WritableCalls++
+            if ($script:WritableCalls -gt 5) { throw "recursion guard (test)" }
+            $true
+        }
+        function Get-SkipLineCount {
+            @(Select-String -LiteralPath $script:logFile -Pattern "Skipping directory ACL").Count
+        }
+    }
+
+    BeforeEach { $script:WritableCalls = 0 }
+
+    AfterAll {
+        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+    }
+
+    It "logs one line without recursing, and the line reaches the log file" {
+        Write-Log "legacy-store-probe" -NoConsole
+        $script:WritableCalls | Should -Be 1 -Because "Ensure-BastionPaths runs once per log line, not once per level of recursion"
+        Get-SkipLineCount | Should -Be 1 -Because "one nested note at most, not one per level of recursion"
+        @(Select-String -LiteralPath $script:logFile -Pattern "legacy-store-probe").Count | Should -Be 1
+    }
+
+    It "never asks for a directory ACL on a folder that is not Bastion-owned" {
+        Should -Invoke Set-Acl -Times 0 -Exactly -Scope Describe -ParameterFilter { $LiteralPath -eq $script:FlatDir }
+    }
+
+    It "notes the skipped directory ACL once per session, not on every log line" {
+        Write-Log "second line" -NoConsole
+        Write-Log "third line" -NoConsole
+        $script:WritableCalls | Should -Be 2
+        Get-SkipLineCount | Should -Be 1
+        @(Select-String -LiteralPath $script:logFile -Pattern "second line|third line").Count | Should -Be 2
+    }
+}
+
 Describe "Read-MenuChoice" {
     It "returns an exact match" {
         Set-ReadHostAnswers @("2")
@@ -188,11 +236,18 @@ Describe "Read-ConfirmYes" {
         Read-ConfirmYes | Should -BeTrue
     }
 
-    # Current behaviour: PowerShell -eq is case-insensitive, so "yes" also confirms even though
-    # the help text says "all caps". Reported to the owner; the word itself is still required.
-    It "also accepts yes in any letter case (current behaviour)" {
-        Set-ReadHostAnswers @("yes")
+    # The prompt and help say "Type YES (all caps)". It guards destructive actions (Apply without a
+    # restore point, Undo, Appx removal), so only the exact word confirms. 16.0.1 and earlier also
+    # accepted "yes" and "Yes" because PowerShell -eq ignores case.
+    It "refuses yes in other letter cases and re-prompts until exact YES" {
+        Set-ReadHostAnswers @("yes", "Yes", "yEs", "YES")
         Read-ConfirmYes | Should -BeTrue
+        Should -Invoke Read-Host -Times 4 -Exactly
+    }
+
+    It "does not confirm when only lower-case yes is ever typed" {
+        Set-ReadHostAnswers (1..12 | ForEach-Object { "yes" })
+        Read-ConfirmYes | Should -BeFalse
     }
 
     It "re-prompts on Y, OK and blank, then cancels on NO" {

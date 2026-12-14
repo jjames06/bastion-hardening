@@ -1,0 +1,292 @@
+#Requires -Version 5.1
+# CODEMAP FILE: tests/System.UndoMerge.Tests.ps1
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Role: System-tagged (CI only). Apply twice (second time with everything already hardened and a
+#       different DNS provider), then Undo: Windows must be back to the state from BEFORE the first
+#       Apply, rule by rule for the firewall. Also Undo from a 16.0.1 undo file, and CVE remediation
+#       twice followed by revert.
+# Called by: Invoke-Pester on GitHub Actions (or BASTION_TESTS_ALLOW_SYSTEM=1). Skipped elsewhere.
+# Calls: Invoke-ApplyHardening, Invoke-UndoHardening, Invoke-BastionCveRemediateBatch,
+#        Invoke-BastionCveRevertAll. Windows is a set of in-memory fakes; every write is re-mocked
+#        as a recorder that updates those fakes. Nothing reaches the real PC.
+# Invariants: Skipped unless Test-BastionSystemTestsAllowed. Never set the allow variable in code.
+# Map: docs/TESTING.md.
+
+BeforeDiscovery {
+    . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+    $script:AllowSystem = Test-BastionSystemTestsAllowed
+}
+
+Describe "Undo brings back the state from before the first Apply" -Tag "System" -Skip:(-not $script:AllowSystem) {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+        if (-not (Test-BastionSystemTestsAllowed)) { throw "System tests are CI-only" }
+        $script:BastionRoot = $script:BastionRepoRoot
+        foreach ($modulePath in (Get-BastionSourceModulePaths)) { . $modulePath }
+        Install-BastionTestSafetyNet -SandboxRoot $TestDrive
+        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+
+        Mock Clear-BastionScreen { }
+        Mock Wait-ForKey { }
+        Mock Start-Sleep { }
+        Mock Write-EventLog { }
+        Mock New-EventLog { }
+        Mock Read-YesNo { "N" }
+        Mock Read-ConfirmYes { $true }
+        Add-BastionPassthroughMock -CommandName Test-Path
+        Add-BastionPassthroughMock -CommandName Get-ItemProperty
+
+        $script:TsKey = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
+        $script:FixtureDir = Join-Path $PSScriptRoot "fixtures"
+        $script:Expected = @("Write-EventLog", "New-EventLog", "Set-NetFirewallProfile", "Set-NetFirewallRule", "Stop-Service",
+            "Set-Service", "Start-Service", "Set-DnsClientServerAddress", "Clear-DnsClientCache", "Set-ItemProperty")
+
+        # Fake Windows: every read below returns these objects; every write mock changes them.
+        function Reset-FakeWindows {
+            $script:FakeServices = @{
+                LanmanServer   = @{ Status = "Running"; StartType = "Automatic" }
+                RemoteRegistry = @{ Status = "Stopped"; StartType = "Manual" }
+                Spooler        = @{ Status = "Running"; StartType = "Automatic" }
+                Fax            = @{ Status = "Stopped"; StartType = "Disabled" }
+                TermService    = @{ Status = "Running"; StartType = "Automatic" }
+            }
+            $script:FakeRules = @{
+                "Remote Desktop"    = @(
+                    [PSCustomObject]@{ Name = "RemoteDesktop-UserMode-In-TCP"; DisplayName = "Remote Desktop - User Mode (TCP-In)"; Direction = "Inbound"; Enabled = "True" }
+                    # Off before Bastion ever ran: Undo must leave it off.
+                    [PSCustomObject]@{ Name = "RemoteDesktop-Shadow-In-TCP"; DisplayName = "Remote Desktop - Shadow (TCP-In)"; Direction = "Inbound"; Enabled = "False" }
+                )
+                "Network Discovery" = @(
+                    [PSCustomObject]@{ Name = "NETDIS-NB_Name-In-UDP"; DisplayName = "Network Discovery (NB-Name-In)"; Direction = "Inbound"; Enabled = "True" }
+                    [PSCustomObject]@{ Name = "NETDIS-LLMNR-Out-UDP"; DisplayName = "Network Discovery (LLMNR-UDP-Out)"; Direction = "Outbound"; Enabled = "True" }
+                )
+            }
+            $script:FakeDns = @{ 7 = @("192.168.1.1", "192.168.1.2"); 9 = @() }
+            $script:FakeTs = @{ fDenyTSConnections = 0 }
+        }
+
+        function Get-FakeRule([string]$Name) {
+            foreach ($g in $script:FakeRules.Keys) {
+                foreach ($r in $script:FakeRules[$g]) { if ($r.Name -eq $Name) { return $r } }
+            }
+            return $null
+        }
+
+        Mock Get-Service {
+            $n = [string]@($Name)[0]
+            if (-not $script:FakeServices.ContainsKey($n)) { throw "Cannot find any service with service name '$n'." }
+            [PSCustomObject]@{ Name = $n; Status = $script:FakeServices[$n].Status; StartType = $script:FakeServices[$n].StartType }
+        }
+        Mock Set-Service {
+            $n = [string]@($Name)[0]
+            if ($script:FakeServices.ContainsKey($n) -and $StartupType) { $script:FakeServices[$n].StartType = [string]$StartupType }
+        }
+        Mock Stop-Service {
+            $n = [string]@($Name)[0]
+            if ($script:FakeServices.ContainsKey($n)) { $script:FakeServices[$n].Status = "Stopped" }
+        }
+        Mock Start-Service {
+            $n = [string]@($Name)[0]
+            if ($script:FakeServices.ContainsKey($n)) { $script:FakeServices[$n].Status = "Running" }
+        }
+        Mock Get-NetAdapter {
+            @(
+                [PSCustomObject]@{ Name = "Ethernet"; Status = "Up"; InterfaceDescription = "Intel(R) Ethernet Connection I219-V"; ifIndex = 7; InterfaceGuid = "{11111111-2222-3333-4444-555555555555}" }
+                [PSCustomObject]@{ Name = "Wi-Fi"; Status = "Up"; InterfaceDescription = "Intel(R) Wi-Fi 6 AX201"; ifIndex = 9; InterfaceGuid = "{66666666-7777-8888-9999-000000000000}" }
+            )
+        }
+        Mock Get-DnsClientServerAddress {
+            [PSCustomObject]@{ InterfaceIndex = $InterfaceIndex; ServerAddresses = @($script:FakeDns[[int](@($InterfaceIndex)[0])]) }
+        }
+        Mock Set-DnsClientServerAddress {
+            $i = [int](@($InterfaceIndex)[0])
+            if ($ResetServerAddresses) { $script:FakeDns[$i] = @() } else { $script:FakeDns[$i] = @($ServerAddresses) }
+        }
+        Mock Clear-DnsClientCache { }
+        Mock Get-DnsClientDohServerAddress { $null }
+        Mock Enable-BastionDnsOverHttpsForAdapter { 0 }
+        Mock Clear-BastionInterfaceDohEntries { }
+        Mock Get-NetFirewallRule {
+            $g = [string]@($DisplayGroup)[0]
+            if ($script:FakeRules.ContainsKey($g)) { $script:FakeRules[$g] } else { @() }
+        }
+        Mock Set-NetFirewallRule {
+            foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } }
+        }
+        Mock Set-NetFirewallProfile { }
+        Mock Get-ItemProperty { [PSCustomObject]@{ fDenyTSConnections = $script:FakeTs.fDenyTSConnections } } -ParameterFilter { $Path -eq $script:TsKey }
+        Mock Set-ItemProperty { $script:FakeTs.fDenyTSConnections = [int]$Value } -ParameterFilter { $Path -eq $script:TsKey -and $Name -eq "fDenyTSConnections" }
+
+        foreach ($k in @($script:Sections.Keys)) { $script:Sections[$k] = $false }
+        foreach ($k in @("Firewall", "HighRiskServices", "DNS", "RdpHostLock")) { $script:Sections[$k] = $true }
+    }
+
+    AfterAll {
+        Remove-BastionTestSafetyNetStubs
+    }
+
+    Context "Apply twice, then Undo" {
+        BeforeAll {
+            Reset-FakeWindows
+            if (Test-Path -LiteralPath $script:undoFile) { Remove-Item -LiteralPath $script:undoFile -Force }
+            $script:DnsProviderId = "Quad9"
+        }
+
+        It "the first Apply hardens the fake PC" {
+            Invoke-ApplyHardening -SkipRestorePrompt
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Disabled"
+            $script:FakeServices.Spooler.StartType | Should -Be "Disabled"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "False"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "False"
+            (Get-FakeRule "NETDIS-LLMNR-Out-UDP").Enabled | Should -Be "True" -Because "outbound rules are not Bastion's"
+            ($script:FakeDns[7] -join ",") | Should -Be "9.9.9.9,149.112.112.112"
+            $script:FakeTs.fDenyTSConnections | Should -Be 1
+            $script:FakeServices.TermService.StartType | Should -Be "Manual"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "the second Apply (everything already hardened, another DNS provider) keeps the first priors" {
+            $script:DnsProviderId = "Cloudflare"
+            Invoke-ApplyHardening -SkipRestorePrompt
+            ($script:FakeDns[7] -join ",") | Should -Be "1.1.1.1,1.0.0.1"
+
+            $undo = Read-BastionUndoData
+            $svc = @{}
+            foreach ($e in @($undo.DisabledServices)) { if ($e) { $svc[[string]$e.Name] = [string]$e.Original } }
+            $svc["LanmanServer"] | Should -Be "Automatic"
+            $svc["RemoteRegistry"] | Should -Be "Manual"
+            $svc["Spooler"] | Should -Be "Automatic"
+            $svc.ContainsKey("Fax") | Should -BeFalse
+            @($undo.FirewallGroups) | Should -Contain "Remote Desktop"
+            @($undo.FirewallGroups) | Should -Contain "Network Discovery"
+            $rd = @($undo.FirewallRulePriors | Where-Object { $_.Group -eq "Remote Desktop" })
+            @($rd[0].Rules | ForEach-Object { $_.Name }) | Should -Be @("RemoteDesktop-UserMode-In-TCP")
+            $prior = Get-BastionRdpHostPriorFromUndo -UndoData $undo
+            [int]$prior.fDenyTSConnections | Should -Be 0
+            $prior.ServiceStartType | Should -Be "Automatic"
+            $snap = Get-BastionDnsSnapshotFromUndo -UndoData $undo
+            $eth = @($snap.Adapters | Where-Object { $_.Name -eq "Ethernet" })[0]
+            (@($eth.Servers) -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+
+        It "Undo restores services, firewall rules (one by one), DNS and RDP host from before the first Apply" {
+            Invoke-UndoHardening
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
+            $script:FakeServices.Fax.StartType | Should -Be "Disabled"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "False" -Because "it was off before Bastion ran"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            @($script:FakeDns[9]).Count | Should -Be 0
+            $script:FakeTs.fDenyTSConnections | Should -Be 0
+            $script:FakeServices.TermService.StartType | Should -Be "Automatic"
+            $script:FakeServices.TermService.Status | Should -Be "Running"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+
+    Context "Undo from a Bastion-LastApply.json written by 16.0.1" {
+        BeforeAll {
+            Reset-FakeWindows
+            # The PC as 16.0.1 left it: hardened.
+            foreach ($n in @("LanmanServer", "RemoteRegistry", "Spooler")) { $script:FakeServices[$n].StartType = "Disabled" }
+            $script:FakeServices.TermService.StartType = "Manual"
+            foreach ($g in @($script:FakeRules.Keys)) {
+                foreach ($r in $script:FakeRules[$g]) { if ($r.Direction -eq "Inbound") { $r.Enabled = "False" } }
+            }
+            $script:FakeDns[7] = @("9.9.9.9", "149.112.112.112")
+            $script:FakeDns[9] = @("9.9.9.9", "149.112.112.112")
+            $script:FakeTs.fDenyTSConnections = 1
+
+            $dnsJson = '{"CapturedAt":"2026-12-01T10:15:00.0000000-05:00","Version":2,"Adapters":[{"Name":"Ethernet","InterfaceIndex":7,"InterfaceGuid":"{11111111-2222-3333-4444-555555555555}","Servers":["192.168.1.1","192.168.1.2"],"WasEmpty":false,"DohEntries":[]},{"Name":"Wi-Fi","InterfaceIndex":9,"InterfaceGuid":"{66666666-7777-8888-9999-000000000000}","Servers":[],"WasEmpty":true,"DohEntries":[]}]}'
+            $rdpJson = '{"fDenyTSConnections":0,"ServiceStartType":"Automatic","ServiceStatus":"Running"}'
+            $text = [System.IO.File]::ReadAllText((Join-Path $script:FixtureDir "LastApply-16.0.1.json"))
+            $text = $text.Replace("__DNS_SNAPSHOT_DPAPI__", (Protect-BastionBlob -PlainText $dnsJson)).Replace("__RDP_PRIOR_DPAPI__", (Protect-BastionBlob -PlainText $rdpJson))
+            Set-Content -LiteralPath $script:undoFile -Value $text -Encoding UTF8
+        }
+
+        It "restores every 16.0.1 prior; firewall groups fall back to every inbound rule (16.0.1 kept no per-rule record)" {
+            Invoke-UndoHardening
+            $script:FakeServices.LanmanServer.StartType | Should -Be "Automatic"
+            $script:FakeServices.RemoteRegistry.StartType | Should -Be "Manual"
+            $script:FakeServices.Spooler.StartType | Should -Be "Automatic"
+            (Get-FakeRule "RemoteDesktop-UserMode-In-TCP").Enabled | Should -Be "True"
+            (Get-FakeRule "RemoteDesktop-Shadow-In-TCP").Enabled | Should -Be "True" -Because "the 16.0.1 file cannot tell which rules were off; same as 16.0.1 Undo"
+            (Get-FakeRule "NETDIS-NB_Name-In-UDP").Enabled | Should -Be "True"
+            (Get-FakeRule "NETDIS-LLMNR-Out-UDP").Enabled | Should -Be "True"
+            ($script:FakeDns[7] -join ",") | Should -Be "192.168.1.1,192.168.1.2"
+            @($script:FakeDns[9]).Count | Should -Be 0
+            $script:FakeTs.fDenyTSConnections | Should -Be 0
+            $script:FakeServices.TermService.StartType | Should -Be "Automatic"
+            Assert-BastionNoSystemChange -Except $script:Expected
+        }
+    }
+}
+
+Describe "CVE remediation twice, then revert" -Tag "System" -Skip:(-not $script:AllowSystem) {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot "Bastion.TestHelpers.ps1")
+        if (-not (Test-BastionSystemTestsAllowed)) { throw "System tests are CI-only" }
+        $script:BastionRoot = $script:BastionRepoRoot
+        foreach ($modulePath in (Get-BastionSourceModulePaths)) { . $modulePath }
+        Install-BastionTestSafetyNet -SandboxRoot $TestDrive
+        Set-BastionTestDataDirectory -Path (Join-Path $TestDrive "Bastion")
+        Mock Write-EventLog { }
+        Mock New-EventLog { }
+        Add-BastionPassthroughMock -CommandName Test-Path
+        Add-BastionPassthroughMock -CommandName Get-ItemProperty
+
+        $script:FixtureDir = Join-Path $PSScriptRoot "fixtures"
+        $script:WdKey = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"
+        $script:PpKey = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
+        # Fake registry values. Absent value = key missing from the table.
+        $script:FakeReg = @{}
+        function Reset-FakeRegistry {
+            $script:FakeReg = @{ "$($script:WdKey)|UseLogonCredential" = 1 }
+        }
+        Mock Test-Path { $true } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
+        Mock Get-ItemProperty {
+            $k = "{0}|{1}" -f $LiteralPath, $Name
+            if ($script:FakeReg.ContainsKey($k)) { [PSCustomObject]@{ $Name = $script:FakeReg[$k] } } else { $null }
+        } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
+        Mock New-ItemProperty { $script:FakeReg[("{0}|{1}" -f $LiteralPath, $Name)] = [int]$Value } -ParameterFilter { $LiteralPath -eq $script:WdKey -or $LiteralPath -eq $script:PpKey }
+        Mock Remove-ItemProperty { [void]$script:FakeReg.Remove(("{0}|{1}" -f $LiteralPath, $Name)) } -ParameterFilter { $LiteralPath -eq $script:PpKey -or $LiteralPath -eq $script:WdKey }
+        $script:Entries = @(Get-BastionCveCatalog | Where-Object { $_.Id -in @("WDIGEST", "PRINTNIGHTMARE") })
+        $script:CveExpected = @("Write-EventLog", "New-EventLog", "New-ItemProperty", "Remove-ItemProperty")
+    }
+
+    AfterAll {
+        Remove-BastionTestSafetyNetStubs
+    }
+
+    It "a second batch over already-fixed values, then revert, brings back the values from before the first batch" {
+        Reset-FakeRegistry
+        if (Test-Path -LiteralPath $script:cveUndoFile) { Remove-Item -LiteralPath $script:cveUndoFile -Force }
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 0
+        Invoke-BastionCveRemediateBatch -Entries $script:Entries -NoConfirm
+        Invoke-BastionCveRevertAll
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
+        $script:FakeReg.ContainsKey("$($script:PpKey)|NoWarningNoElevationOnInstall") | Should -BeFalse
+        Assert-BastionNoSystemChange -Except $script:CveExpected
+    }
+
+    It "reverts from a <Name> Bastion-CveUndo.json" -ForEach @(
+        @{ Name = "16.0 (plaintext Items)"; Fixture = "CveUndo-16.0.json" }
+        @{ Name = "16.0.1 (ItemsProtected)"; Fixture = "CveUndo-16.0.1.json" }
+    ) {
+        # The PC as that version left it: WDigest 0 and Point and Print restricted.
+        $script:FakeReg = @{ "$($script:WdKey)|UseLogonCredential" = 0; "$($script:PpKey)|RestrictDriverInstallationToAdministrators" = 1 }
+        $items = '[{"Id":"WDIGEST","Kind":"RegDword","Data":{"Path":"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders\\WDigest","Name":"UseLogonCredential","Prior":1}},{"Id":"PRINTNIGHTMARE","Kind":"RegDword","Data":{"Path":"HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint","Name":"RestrictDriverInstallationToAdministrators","Prior":null}}]'
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:FixtureDir $Fixture)).Replace("__CVE_ITEMS_DPAPI__", (Protect-BastionBlob -PlainText $items))
+        Set-Content -LiteralPath $script:cveUndoFile -Value $text -Encoding UTF8
+        Invoke-BastionCveRevertAll
+        $script:FakeReg["$($script:WdKey)|UseLogonCredential"] | Should -Be 1
+        $script:FakeReg.ContainsKey("$($script:PpKey)|RestrictDriverInstallationToAdministrators") | Should -BeFalse
+        Assert-BastionNoSystemChange -Except $script:CveExpected
+    }
+}

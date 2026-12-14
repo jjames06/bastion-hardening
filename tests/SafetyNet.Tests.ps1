@@ -132,6 +132,31 @@ Describe "Safety net covers every command in src" {
     }
 }
 
+Describe "Static checks on src" {
+    It "never assigns to an automatic variable such as `$args or `$input" {
+        # Same idea as PSScriptAnalyzer PSAvoidAssignmentToAutomaticVariable, as a hard gate.
+        # Assigning `$args inside a function hides the real arguments and confuses review.
+        # `$null = ... is the normal way to discard output, so it is not in this list.
+        $automatic = @("args", "input", "_", "PSItem", "this", "foreach", "switch", "PSCmdlet",
+            "MyInvocation", "PSBoundParameters", "Error", "Host", "true", "false", "PID", "PSScriptRoot", "PSCommandPath")
+        $offenders = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in $script:SrcAsts.GetEnumerator()) {
+            $assigns = $entry.Value.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)
+            foreach ($a in $assigns) {
+                $left = $a.Left
+                if ($left -is [System.Management.Automation.Language.ConvertExpressionAst]) { $left = $left.Child }
+                if ($left -is [System.Management.Automation.Language.VariableExpressionAst]) {
+                    $name = $left.VariablePath.UserPath
+                    if ($automatic -contains $name) {
+                        [void]$offenders.Add(("{0}:{1} `${2}" -f $entry.Key, $a.Extent.StartLineNumber, $name))
+                    }
+                }
+            }
+        }
+        $offenders | Should -BeNullOrEmpty -Because "rename the local variable (behaviour-neutral)"
+    }
+}
+
 Describe "Sandbox path checks" {
     It "accepts paths inside TestDrive" {
         Test-BastionPathInSandbox -Path (Join-Path $TestDrive "a\b.json") | Should -BeTrue
