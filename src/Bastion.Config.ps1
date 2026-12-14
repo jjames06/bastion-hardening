@@ -476,6 +476,41 @@ function Get-BastionLegacySourceDir {
     return $best
 }
 
+function Get-BastionLegacyUntrustedDirs {
+    <#
+    .SYNOPSIS
+      Older Bastion folders (C:\Temp\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion) that hold
+      Bastion files, none of which passes the trust check, so none of them is used.
+    .DESCRIPTION
+      WHY (review 5, item 3): Get-BastionLegacySourceDir skips such a folder, so before this the
+            customer was never told that an older undo record or saved choices were not used.
+      RETURN: [object[]] of @{ Dir = [string]; Files = [string[]] ("name (reason)") }. Never throws.
+    #>
+    param([string]$Chosen)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $dataDir = ([string]$script:Config.LogDirectory).TrimEnd('\')
+    foreach ($d in @($script:BastionLegacyDataDirs | Where-Object { $_ })) {
+        try {
+            if ($d.TrimEnd('\') -ieq $dataDir) { continue }
+            if ($Chosen -and $d.TrimEnd('\') -ieq $Chosen.TrimEnd('\')) { continue }
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $files = [System.Collections.Generic.List[string]]::new()
+            $anyTrusted = $false
+            foreach ($name in $script:BastionLegacyFileNames) {
+                $f = Join-Path $d $name
+                if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+                $t = Test-BastionRecordFileTrusted -Path $f
+                if ($t.Ok) { $anyTrusted = $true; break }
+                [void]$files.Add(("{0} ({1})" -f $name, $t.Reason))
+            }
+            if (-not $anyTrusted -and $files.Count -gt 0) { [void]$out.Add(@{ Dir = $d; Files = @($files) }) }
+        } catch {
+            Write-Log ("Could not check the older folder {0}: {1}" -f $d, $_.Exception.Message) -Level Warning -NoConsole
+        }
+    }
+    return @($out)
+}
+
 function Import-BastionLegacyTempState {
     <#
     .SYNOPSIS
@@ -495,8 +530,11 @@ function Import-BastionLegacyTempState {
             are. A marker file records that this ran.
       LIMIT (honest): a file in a folder a standard account could once write to can pass these
             checks if that account wrote it through a handle it opened before an older Bastion
-            locked it. Undo therefore also asks before it would turn Windows Firewall off or
-            allow inbound connections by default (Invoke-UndoHardening).
+            locked it. Undo therefore never turns Windows Firewall off or allows inbound
+            connections by default, whatever a record says (16.0.2 review 4: every profile ends
+            on, inbound ends blocked; Get-BastionFirewallProfileUndoPlan). It does not ask.
+      REVIEW 5: an older folder whose files all fail the check is not used, and the customer is
+            told once, with what to do (Get-BastionLegacyUntrustedDirs).
       RETURN: [string[]] names copied (may be empty). Never throws.
     #>
     $dataDir = [string]$script:Config.LogDirectory
@@ -542,7 +580,13 @@ function Import-BastionLegacyTempState {
         Write-Log ("Copying older Bastion files failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
         return @($copied)
     }
-    if (-not $seen) { return @() }
+    # Review 5: an older folder whose files all failed the trust check is said out loud, once.
+    $untrusted = @()
+    try { $untrusted = @(Get-BastionLegacyUntrustedDirs -Chosen $legacyDir) } catch { $untrusted = @() }
+    if (-not $seen -and $untrusted.Count -eq 0) { return @() }
+    foreach ($u in $untrusted) {
+        Write-Status ("Bastion found files from an older version in {0} but did not use them, because another Windows account could have changed them: {1}. They were left where they were. Your saved choices start from Bastion's defaults (check main menu 4). Undo cannot reverse an Apply made by that older version: to go back to how this PC was before it, use Windows System Restore; or run Apply again (main menu 8), so Bastion makes a new undo record it can trust." -f $u.Dir, ($u.Files -join "; ")) "Warn"
+    }
     if ($copied.Count -gt 0) {
         Write-Status ("Bastion now keeps its records in {0}, a folder only administrators can change. It copied {1} from the older folder {2}. The originals were left there; Bastion does not use them any more." -f $dataDir, ($copied -join ", "), ($from -join " and ")) "Info"
     }
@@ -558,7 +602,7 @@ function Import-BastionLegacyTempState {
         return @($copied)
     }
     try {
-        $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = @($sources); Copied = @($copied); NotCopied = @($refused); AlreadyPresent = @($kept) }
+        $note = [ordered]@{ ImportedAt = (Get-Date -Format "yyyy-MM-dd HH:mm"); From = @($sources); Copied = @($copied); NotCopied = @($refused); NotUsedFolders = @($untrusted | ForEach-Object { [string]$_.Dir }); AlreadyPresent = @($kept) }
         Write-BastionRecordFileAtomic -Path $marker -Content ($note | ConvertTo-Json -Depth 4)
     } catch {
         Write-Log ("Could not write {0}: {1}" -f $marker, $_.Exception.Message) -Level Warning -NoConsole

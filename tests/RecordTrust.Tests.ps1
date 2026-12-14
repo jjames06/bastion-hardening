@@ -145,6 +145,27 @@ Describe "Old files from older Bastion folders are copied once, file by file, on
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
     }
 
+    It "review 5: an older Bastion folder whose files all fail the trust check is not used, and the customer is told why and what to do" {
+        $old = @($script:BastionLegacyDataDirs)[0]
+        New-Item -ItemType Directory -Path $old -Force | Out-Null
+        '{"ScriptVersion":"16.0","DisabledServices":[],"FirewallGroups":["Network Discovery"]}' | Out-File -LiteralPath (Join-Path $old "Bastion-LastApply.json") -Encoding utf8
+        '{"Version":"16.0"}' | Out-File -LiteralPath (Join-Path $old "Bastion-Config.json") -Encoding utf8
+        Use-PlantedFacts -Like (Join-Path $old "*")
+        @(Import-BastionLegacyTempState).Count | Should -Be 0
+        Test-Path -LiteralPath $script:undoFile | Should -BeFalse -Because "a planted record is never used"
+        Test-Path -LiteralPath (Join-Path $old "Bastion-LastApply.json") | Should -BeTrue -Because "the files are left where they were"
+        $t = Get-ShownText
+        $t | Should -Match ([regex]::Escape($old))
+        $t | Should -Match "did not use"
+        $t | Should -Match "another Windows account could have changed them"
+        $t | Should -Match "System Restore"
+        $t | Should -Match "run Apply again"
+        $script:Shown.Clear()
+        @(Import-BastionLegacyTempState).Count | Should -Be 0
+        $script:Shown.Count | Should -Be 0 -Because "it is said once; the marker records that the older folder was checked"
+        Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog")
+    }
+
     It "does not copy an older Follina backup another account can change (it is imported as administrator)" {
         'Windows Registry Editor Version 5.00' | Out-File -LiteralPath (Join-Path $script:BastionLegacyFlatTempDir "ms-msdt-follina-backup.reg") -Encoding utf8
         Use-PlantedFacts -Like (Join-Path $script:BastionLegacyFlatTempDir "*")
