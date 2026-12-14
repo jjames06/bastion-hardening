@@ -131,7 +131,7 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
         Should -Invoke Set-Acl -ParameterFilter { $LiteralPath -eq $script:undoFile } -Times 1
     }
 
-    It "Undo restores the prior service start types, firewall groups, DNS servers and RDP host" {
+    It "Undo restores the prior service start types, firewall groups and DNS servers; Remote Desktop stays off (review 4)" {
         Invoke-UndoHardening
 
         # Services: recorded originals (Spooler included: it was Automatic before Apply).
@@ -139,8 +139,8 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
         Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "RemoteRegistry" -and $StartupType -eq "Manual" }
         Should -Invoke Set-Service -Times 1 -ParameterFilter { $Name -eq "Spooler" -and $StartupType -eq "Automatic" }
         Should -Invoke Set-Service -Times 0 -ParameterFilter { $Name -eq "Fax" }
-        # Firewall: inbound rules of each recorded group re-enabled.
-        Should -Invoke Get-NetFirewallRule -Times 1 -Exactly -ParameterFilter { $DisplayGroup -eq "Remote Desktop" }
+        # Firewall: inbound rules of each recorded group re-enabled, except remote access (review 4).
+        Should -Invoke Get-NetFirewallRule -Times 0 -Exactly -Scope It -ParameterFilter { $DisplayGroup -eq "Remote Desktop" }
         Should -Invoke Get-NetFirewallRule -Times 1 -Exactly -ParameterFilter { $DisplayGroup -eq "Network Discovery" }
         Should -Invoke Set-NetFirewallRule -Times 1 -ParameterFilter { "$Enabled" -eq "True" }
         Should -Invoke Set-NetFirewallRule -Times 0 -ParameterFilter { "$Enabled" -eq "False" }
@@ -148,10 +148,13 @@ Describe "Apply undo records are restored by Recovery Undo" -Tag "System" -Skip:
         Should -Invoke Set-DnsClientServerAddress -Times 1 -Exactly -ParameterFilter { $InterfaceIndex -eq 7 -and ($ServerAddresses -join ",") -eq "192.168.1.1,192.168.1.2" }
         Should -Invoke Set-DnsClientServerAddress -Times 1 -Exactly -ParameterFilter { $InterfaceIndex -eq 9 -and $ResetServerAddresses }
         Should -Invoke Clear-BastionInterfaceDohEntries -Times 1 -ParameterFilter { $InterfaceGuid -eq "{66666666-7777-8888-9999-000000000000}" }
-        # RDP host: prior allow (0) and Automatic, then started.
-        Should -Invoke Set-ItemProperty -Times 1 -Exactly -ParameterFilter { $Value -eq 0 }
-        Should -Invoke Set-Service -Times 1 -Exactly -ParameterFilter { $Name -eq "TermService" -and $StartupType -eq "Automatic" }
-        Should -Invoke Start-Service -Times 1 -ParameterFilter { $Name -eq "TermService" }
+        # RDP host (review 4): the record says allowed (0) and Automatic, but Undo keeps Remote
+        # Desktop off (1), sets TermService to Manual at most, and never starts it.
+        Should -Invoke Set-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $Value -eq 0 }
+        Should -Invoke Set-ItemProperty -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq "fDenyTSConnections" -and $Value -eq 1 }
+        Should -Invoke Set-Service -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "TermService" -and $StartupType -eq "Automatic" }
+        Should -Invoke Set-Service -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq "TermService" -and $StartupType -eq "Manual" }
+        Should -Invoke Start-Service -Times 0 -Exactly -Scope It -ParameterFilter { $Name -eq "TermService" }
         Assert-BastionNoSystemChange -Except $script:Expected
     }
 
@@ -208,6 +211,7 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
             return $null
         } -ParameterFilter { $LiteralPath -eq $script:PpKey }
         Mock New-ItemProperty { } -ParameterFilter { $LiteralPath -eq $script:WdKey }
+        Mock Remove-ItemProperty { } -ParameterFilter { $LiteralPath -eq $script:WdKey }
         Mock New-ItemProperty { $script:PpValues[[string]$Name] = $Value } -ParameterFilter { $LiteralPath -eq $script:PpKey }
         Mock Remove-ItemProperty { [void]$script:PpValues.Remove([string]@($Name)[0]) } -ParameterFilter { $LiteralPath -eq $script:PpKey }
 
@@ -249,9 +253,13 @@ Describe "CVE undo is DPAPI-wrapped and restores prior registry values" -Tag "Sy
         ($items | Where-Object { $_.Data.Name -eq "RestrictDriverInstallationToAdministrators" }).Data.Prior | Should -BeNullOrEmpty
     }
 
-    It "revert puts back the prior value, and deletes values that were absent before" {
+    It "revert deletes values that were absent before, and never puts back WDigest 1 (review 4: kept off, the Windows default)" {
+        Mock Write-Status { [void]$script:CveShown.Add([string]$Message) }
+        $script:CveShown = [System.Collections.Generic.List[string]]::new()
         Invoke-BastionCveRevertAll
-        Should -Invoke New-ItemProperty -Times 1 -Exactly -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" -and $Value -eq 1 }
+        Should -Invoke New-ItemProperty -Times 0 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" -and $Value -eq 1 }
+        Should -Invoke Remove-ItemProperty -Times 1 -Exactly -Scope It -ParameterFilter { $LiteralPath -eq $script:WdKey -and $Name -eq "UseLogonCredential" }
+        ($script:CveShown -join "`n") | Should -Match "Kept secure: WDigest sign-in caching was on before"
         Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "RestrictDriverInstallationToAdministrators" }
         Should -Invoke Remove-ItemProperty -Times 1 -Exactly -ParameterFilter { $Name -eq "NoWarningNoElevationOnInstall" }
         Assert-BastionNoSystemChange -Except @("Write-EventLog", "New-EventLog", "New-ItemProperty", "Remove-ItemProperty")

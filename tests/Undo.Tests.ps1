@@ -268,14 +268,14 @@ Describe "Undo files written by 16.0 and 16.0.1 still load and merge" {
         @(Get-TestRuleRecord -Group "Network Discovery").Count | Should -Be 0
     }
 
-    It "migrates a legacy plaintext RdpHostPrior to DPAPI and keeps its value" {
+    It "review 4: never carries a legacy plaintext RdpHostPrior into the DPAPI record (this Apply's capture is used)" {
         @{ Timestamp = "2026-06-01 08:00"; ScriptVersion = "15.9.8"; RdpHostLocked = $true
             RdpHostPrior = @{ fDenyTSConnections = 0; ServiceStartType = "Automatic"; ServiceStatus = "Running" } } |
             ConvertTo-Json -Depth 5 | Out-File -LiteralPath $script:undoFile -Encoding utf8 -Force
         Save-UndoData (New-TestApplyRecord -RdpPrior @{ fDenyTSConnections = 1; ServiceStartType = "Manual"; ServiceStatus = "Stopped" })
         $u = Read-BastionUndoData
         $u.RdpHostPriorProtected | Should -Not -BeNullOrEmpty
-        [int](Get-BastionRdpHostPriorFromUndo -UndoData $u).fDenyTSConnections | Should -Be 0
+        [int](Get-BastionRdpHostPriorFromUndo -UndoData $u).fDenyTSConnections | Should -Be 1 -Because "the plaintext 0 is untrusted and never used"
         Get-Content -LiteralPath $script:undoFile -Raw | Should -Not -Match "fDenyTSConnections"
     }
 
@@ -296,7 +296,6 @@ Describe "Undo files written by 16.0 and 16.0.1 still load and merge" {
     }
 
     It "a new CVE batch on top of a <Name> file keeps its priors and rewrites them DPAPI-only" -ForEach @(
-        @{ Name = "16.0"; Fixture = "CveUndo-16.0.json" }
         @{ Name = "16.0.1"; Fixture = "CveUndo-16.0.1.json" }
     ) {
         Install-TestFixture -Name $Fixture -Destination $script:cveUndoFile -Replace @{
@@ -314,6 +313,19 @@ Describe "Undo files written by 16.0 and 16.0.1 still load and merge" {
         ($items | Where-Object { $_.Data.Name -eq "UseLogonCredential" }).Data.Prior | Should -Be 1
         ($items | Where-Object { $_.Data.Name -eq "RestrictDriverInstallationToAdministrators" }).Data.Prior | Should -BeNullOrEmpty
         ($items | Where-Object { $_.Data.Name -eq "UserAuthentication" }).Data.Prior | Should -Be 0
+    }
+
+    It "review 4: a new CVE batch on top of a 16.0 (plaintext) file starts a new DPAPI record; the 16.0 file is kept aside" {
+        Install-TestFixture -Name "CveUndo-16.0.json" -Destination $script:cveUndoFile
+        Save-BastionCveUndo -Batch @(
+            [PSCustomObject]@{ Id = "RDP-NLA"; Kind = "RegDword"; Data = @{ Path = $script:NlaKey; Name = "UserAuthentication"; Prior = 0 } }
+        ) | Should -BeTrue
+        $raw = Get-Content -LiteralPath $script:cveUndoFile -Raw
+        ($raw | ConvertFrom-Json).PSObject.Properties.Name | Should -Not -Contain "Items"
+        $items = @((Get-BastionCveUndo).Items)
+        $items.Count | Should -Be 1
+        $items[0].Data.Name | Should -Be "UserAuthentication"
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:cveUndoFile) -Filter "Bastion-CveUndo.unprotected-*.json").Count | Should -BeGreaterOrEqual 1
     }
 
     It "made no system change outside TestDrive" {
