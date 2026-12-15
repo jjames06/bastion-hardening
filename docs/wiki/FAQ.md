@@ -14,7 +14,7 @@
 
 ## Which file do I download?
 
-Prefer **v16.0** modular (known CVE checks on main menu **C**; Defender update health; FIREWALL-LAN; opt-in LanHygiene; Recovery gateway fingerprint). GitHub Releases currently publishes only the **v16.0** zip.
+Prefer **v16.0.2** (the v16.0 modular line) (known CVE checks on main menu **C**; Defender update health; FIREWALL-LAN; opt-in LanHygiene; Recovery gateway fingerprint). GitHub Releases publishes the **v16.0** and **v16.0.2** zips; prefer the latest.
 
 - **Official site / GitHub Latest:** https://www.operationlockedin.com/bastion/download and https://github.com/jjames06/bastion-hardening/releases/latest  
 
