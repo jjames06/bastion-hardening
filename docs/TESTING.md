@@ -29,8 +29,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 
 | Tests | Tag | Your PC | CI (GitHub Actions) |
 |-------|-----|---------|---------------------|
-| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths`, `UndoLifecycle`, `RecordTrust`, `RecordWrites`, `LegacyRecord` | none (pure) | Yes | Yes, on 5.1 and 7 |
-| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths` | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
+| `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths`, `UndoLifecycle`, `RecordTrust`, `RecordWrites`, `LegacyRecord`, `NeverLower`, `RealAcl`, `Wording` | none (pure) | Yes | Yes, on 5.1 and 7 |
+| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths`, `System.NeverLower`, `System.RoundTrip` (except its inventory tests, which are pure) | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
 
 Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
 
@@ -65,12 +65,38 @@ A test that expects a write re-mocks that one command as a recorder (for example
 
 The pure `Undo` tests cover the same merge rules on the undo files directly, plus the 16.0 and 16.0.1 file formats in `tests/fixtures` (their DPAPI blobs are placeholders, wrapped for the current Windows user when the test runs).
 
+## Round-trip tests
+
+`tests/System.RoundTrip.Tests.ps1` (System, CI only) runs the real Apply and the real Undo against a fake clean Windows 11 (services, firewall rules and profiles, DNS and DNS-over-HTTPS per adapter, registry values, scheduled tasks, SMBv1). The table in `tests/Bastion.RoundTripData.ps1` has one row per setting Bastion changes and per starting state: as Windows ships it, set to another value by the owner, already off, and not on this PC. For each row:
+
+- **Undo(Apply(x)) = x**: Apply, then Undo, and every followed setting (not only the row's own) must be back to its value from before, except where the owner rule "we never lower security" says otherwise. Those exceptions are written out by hand in the row: the firewall always ends on with incoming connections blocked by default, Remote Desktop and the remote access and file sharing firewall groups stay off, Remote Desktop Services never ends above Manual, Remote Registry stays Disabled, and risky CVE values are kept secure.
+- **Apply(Apply(x)) = Apply(x)**: a second Apply changes nothing, and Undo after two Applies still gives back the state from before the first.
+- The CVE registry fixes are checked the same way through the CVE revert. Settings Undo does not reverse by design (LSA protection, Delivery Optimization, PowerShell logging, scheduled tasks, SMBv1, suggestions) are checked for Apply twice and for Undo leaving them alone; the suggestions also through the Recovery restore.
+- The Recovery network screens never turn remote access rules on, and lock then open of a LAN group gives back exactly the Windows defaults.
+
+A failure names the setting in plain words, the stage, why that value is expected, and every setting that differs. The fake PC is strict: a registry value write or removal that is not in the table, or a lookup of a service or firewall group the table does not model, fails the test and is named, so nothing Bastion changes can slip past the comparison.
+
+The table's inventory tests are pure and run everywhere. They fail when an Apply section, service, firewall group, scheduled task, suggestion value or CVE registry value (found in the source) has no row, when a CVE catalog entry has neither rows nor a reason in `$script:RoundTripCveNotCovered`, and when `src/Bastion.Cve.ps1` writes the registry anywhere other than the recorded helpers used by `Invoke-BastionCveRegFix`.
+
+Not covered by this layer: the CVE entries FOLLINA (removes the ms-msdt key with reg.exe), SMBV1 (the SMBv1 feature, covered by Apply's SMBv1 rows but not by the CVE revert) and FIREWALL-LAN (covered through the Recovery helpers it calls), VLC-2026 (uninstalls VLC with winget; not reversed), BIGDISKBUSTER (may delete suspected disk-fill files; not reversed), the CVE entries that only start an update (WIN-SEP2026, OFFICE-SEP2026, DEFENDER-UNDEFEND, DEFENDER-REDSUN), Defender, Exploit Protection, OneDrive, Bloat apps, browser policies, Copilot, LAN hygiene and program installs (see `$script:RoundTripSectionCoverage`), whether a service is running (Undo restores start types), and the real Windows registry layout for DNS-over-HTTPS. The manual test on a spare PC or virtual machine still covers the real Apply and Undo.
+
+## Known bad patches
+
+`tools/Invoke-BastionMutationCheck.ps1` proves the tests can fail. Each deliberate bug in `tests/mutations/KnownBadPatches.psd1` (for example Undo skips a service, Apply writes the wrong value, a guard that refuses unsafe folders is removed, the integrity check is skipped, Dry Run writes something) is applied alone to a throwaway copy of the repository, and the suite must then fail. A bug the suite does not notice is named as "survived" and the run fails. A patch whose text no longer matches the code exactly once is "broken" and also fails the run, so the list cannot go stale quietly. So is a patch whose test run does not finish, or where no test fails but a test file cannot load: a crash proves nothing about the tests. The whole suite must pass on the unchanged copy first. Each patch runs its own tests first (by name when the patch gives `FullName`), then the whole suite only if those pass; a patch caught only outside its own test files gets a warning. On a normal PC, patches that only the System tests can catch are reported as "not checked here"; on CI every patch must be checked, and a skipped one fails the run.
+
+```powershell
+pwsh -NoProfile -File tools/Invoke-BastionMutationCheck.ps1
+```
+
+When you add a test for a bug class the list does not have, add a patch for it too.
+
 ## CI
 
 `.github/workflows/ci.yml`:
 
 - `release-safety`: MANIFEST, smoke load and the real packer (unchanged).
 - `pester`: all tests on `windows-latest`, once with `shell: powershell` (5.1) and once with `shell: pwsh` (7). NUnit XML results are uploaded as the `pester-results-powershell` and `pester-results-pwsh` artifacts.
+- `mutation`: the known bad patches, on `windows-latest` with `pwsh` (7) and `powershell` (5.1), System tests included. Fails when a patch survives or no longer applies; the result table is in the job summary.
 - `lint`: PSScriptAnalyzer 1.25.0 with `tools/PSScriptAnalyzerSettings.psd1`. Fails on any Error. Warnings are printed as a baseline by rule.
 
 ## Adding a test
