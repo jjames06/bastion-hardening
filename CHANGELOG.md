@@ -7,6 +7,39 @@ From 16.0.2 on, every change that ships gets a new version number and an entry h
 A published release zip is never replaced. The version you see in the Bastion banner
 always matches the zip name and this file.
 
+## Unreleased (ships with the next version)
+
+Not released yet. These notes go out with the next Bastion version, which gets its own number
+and date here when it is published.
+
+### Good to know
+- **Undo keeps encrypted DNS on (Windows 11).** This is how 16.0.2 already works; these notes
+  now say it. On Windows 11, when Undo puts back DNS servers you had set yourself, and Bastion
+  knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in
+  Windows' own list), Undo turns DNS over HTTPS on for them, even if it was off before Apply.
+  It also turns **Fallback to plaintext** off, so Windows never sends those lookups
+  unencrypted, unless you had set encrypted DNS with fallback on yourself before Apply; then
+  your own setting comes back. We do this because encrypted DNS stops other people on the
+  network from reading or changing the names your PC looks up. Undo does not add encrypted DNS
+  when your DNS was automatic (from your router) or used a server Bastion does not know.
+  Windows 10 does not use encrypted DNS for your network connections, so this does not affect
+  it.
+- **If websites stop loading after Undo** on Windows 11, on a workplace, school, hotel or other
+  public network: some of these networks block encrypted DNS, and with fallback off, websites
+  will not open by name. You can turn **Fallback to plaintext** on, or set DNS over HTTPS to
+  **Off**, in Windows Settings, or set DNS back to automatic in Recovery (main menu 9 >
+  3 Network > 3). The steps are in the Recovery cookbook (`docs/wiki/Recovery-cookbook.md`),
+  under "If websites stop loading after Undo".
+
+### Tests
+- New checks lock this behaviour: Undo turns encrypted DNS on, with no fallback to plain DNS,
+  for a known server (in Bastion's list or Windows' own), and adds none for a server Bastion
+  does not know or for automatic DNS. Seven new known bad patches prove these checks fail if
+  that changes.
+- The release check now refuses to build while this file still has an "Unreleased" section,
+  or when its first entry is not the version being released.
+- The Bastion program itself did not change.
+
 ## 16.0.2 - 2026-12-14
 
 **What this means for your PC:** 16.0.2 does not harden anything new. It changes how Apply
