@@ -1,0 +1,55 @@
+# Commit message policy: every commit and pull request is authored by Operation Locked In.
+# Allows only our own identity, GitHub and Dependabot; blocks other co-author lines and tool footers.
+name: Commit message policy
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Commit message policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check authors, co-author lines and footers
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -uo pipefail
+          allowed_emails='^(225976019\+jjames06@users\.noreply\.github\.com|noreply@github\.com|49699333\+dependabot\[bot\]@users\.noreply\.github\.com|41898282\+github-actions\[bot\]@users\.noreply\.github\.com)$'
+          trailer='^[[:space:]]*co-authored-by:'
+          ok_trailer='^[[:space:]]*co-authored-by:[[:space:]]*jjames[[:space:]]*<225976019\+jjames06@users\.noreply\.github\.com>[[:space:]]*$'
+          footer='generated (with|by)|\x{1F916}'
+          fail=0
+          bad_ids=$(git log --format='%ae%n%ce' "$BASE_SHA..$HEAD_SHA" | sort -u | grep -viE "$allowed_emails" || true)
+          if [ -n "$bad_ids" ]; then
+            echo "::error::A commit has an author or committer outside our company identity. Use JJames <225976019+jjames06@users.noreply.github.com>."
+            fail=1
+          fi
+          msgs=$(git log --format='%B' "$BASE_SHA..$HEAD_SHA")
+          if printf '%s\n' "$msgs" | grep -iE "$trailer" | grep -viE "$ok_trailer" | grep -q .; then
+            echo "::error::A commit message has a co-author line that is not our company identity. Remake the commit without it."
+            fail=1
+          fi
+          if printf '%s\n' "$msgs" | grep -qiP "$footer"; then
+            echo "::error::A commit message has a tool footer. Remake the commit with a plain message."
+            fail=1
+          fi
+          text=$(printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY")
+          if printf '%s\n' "$text" | grep -iE "$trailer" | grep -viE "$ok_trailer" | grep -q . || printf '%s\n' "$text" | grep -qiP "$footer"; then
+            echo "::error::The pull request title or description has a co-author line or tool footer. Edit it out; the description becomes the merge message."
+            fail=1
+          fi
+          if [ "$fail" -eq 0 ]; then echo "Commit message policy passed."; fi
+          exit "$fail"
