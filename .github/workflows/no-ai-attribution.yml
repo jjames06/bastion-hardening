@@ -1,0 +1,45 @@
+# Blocks any pull request whose commits, title, description or added lines name an AI tool.
+# Company rule: the author of all our work is Operation Locked In.
+name: No AI attribution
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: No AI attribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check commits, title, description and added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -uo pipefail
+          pattern='co-authored-by:.*(claude|anthropic|openai|chatgpt|copilot|gemini|grok)|generated (with|by) \[?(claude|chatgpt|copilot|gemini|grok)|noreply@anthropic\.com|claude\.com/claude-code|claude (code|opus|sonnet|haiku|fable)'
+          fail=0
+          if git log --format='%H%n%B' "$BASE_SHA..$HEAD_SHA" | grep -inE "$pattern"; then
+            echo "::error::A commit message names an AI tool. Make the change again on a fresh branch with plain commit messages."
+            fail=1
+          fi
+          if printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" | grep -inE "$pattern"; then
+            echo "::error::The pull request title or description names an AI tool. Edit it to remove that line."
+            fail=1
+          fi
+          if git diff "$BASE_SHA...$HEAD_SHA" -- . ':(exclude).github/workflows/no-ai-attribution.yml' | grep -E '^\+' | grep -inE "$pattern"; then
+            echo "::error::An added line names an AI tool. Remove it before merging."
+            fail=1
+          fi
+          if [ "$fail" -eq 0 ]; then echo "No AI attribution found."; fi
+          exit "$fail"
