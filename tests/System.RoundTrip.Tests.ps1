@@ -209,8 +209,16 @@ BeforeAll {
         return @($out)
     }
 
+    function Assert-FakeNoProblem([string]$Setting, [string]$Stage) {
+        if ($script:FakeProblems.Count -gt 0) {
+            throw ("{0}: {1}, Bastion {2}" -f $Setting, $Stage, ($script:FakeProblems -join "; and "))
+        }
+    }
+
     function Assert-RoundTripState {
         param([string]$Setting, [string]$Stage, [string]$Why, $Expected, $Actual)
+        # Untracked writes and unmodelled lookups first: they explain any difference that follows.
+        Assert-FakeNoProblem -Setting $Setting -Stage $Stage
         $diff = @(Get-StateDifference -Expected $Expected -Actual $Actual)
         if ($diff.Count -gt 0) {
             throw ("{0}: {1}, these are not as expected ({2}):`n  - {3}" -f $Setting, $Stage, $Why, ($diff -join "`n  - "))
@@ -268,9 +276,7 @@ BeforeAll {
     # Nothing outside the fakes: every safety-net command except the recorders, and the registry
     # recorders only on the registry values this table follows.
     function Assert-RoundTripNoOtherChange {
-        if ($script:FakeProblems.Count -gt 0) {
-            throw ("Bastion touched settings the round-trip table does not model:`n  - {0}" -f ($script:FakeProblems -join "`n  - "))
-        }
+        Assert-FakeNoProblem -Setting "This test" -Stage "at the end"
         Assert-BastionNoSystemChange -Except $script:RoundTripRecorders
         foreach ($c in @("New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty")) {
             Should -Invoke $c -Times 0 -Exactly -Scope It -ParameterFilter { -not (Test-FakeRegCall $PesterBoundParameters) } -Because "$c may only change the registry values this table follows"
@@ -434,10 +440,10 @@ BeforeAll {
             Add-FakeRegKey (ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters))
             [PSCustomObject]@{ PSPath = (Get-FakeRegCallPath $PesterBoundParameters) }
         } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
-        Mock New-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "Wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
-        Mock Set-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "Wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
+        Mock New-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
+        Mock Set-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
         Mock Remove-ItemProperty {
-            Assert-FakeRegValueTracked $PesterBoundParameters "Removed"
+            Assert-FakeRegValueTracked $PesterBoundParameters "removed"
             $k = ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters)
             $vk = "$k|$(([string]@($Name)[0]).ToLowerInvariant())"
             if (-not $script:FakeReg.ContainsKey($vk)) { throw "Property $Name does not exist at path $(Get-FakeRegCallPath $PesterBoundParameters)." }

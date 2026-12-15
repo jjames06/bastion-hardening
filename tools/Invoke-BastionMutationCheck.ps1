@@ -84,8 +84,14 @@ $files = @($r.Failed | ForEach-Object {
     if ($f) { Split-Path -Leaf $f }
 } | Sort-Object -Unique)
 $containers = @($r.FailedContainers | ForEach-Object { [string]$_.Item })
+$firstError = ""
+if (@($r.Failed).Count -gt 0) {
+    try { $firstError = (([string]@($r.Failed)[0].ErrorRecord[0].Exception.Message) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1) } catch { $firstError = "" }
+}
+$selected = @($r.Tests | Where-Object { $_.ShouldRun }).Count
 $o = [ordered]@{ Passed = $r.PassedCount; Failed = $r.FailedCount; FailedContainers = $containers.Count; Skipped = $r.SkippedCount; NotRun = $r.NotRunCount
-    FailedNames = @($failed | Select-Object -First 5); FailedFiles = @($files); ContainerNames = @($containers | Select-Object -First 5) }
+    FailedNames = @($failed | Select-Object -First 5); FailedFiles = @($files); ContainerNames = @($containers | Select-Object -First 5)
+    FirstError = [string]$firstError; Selected = $selected }
 [System.IO.File]::WriteAllText($Out, ($o | ConvertTo-Json -Depth 4))
 '@, $utf8)
 
@@ -154,7 +160,7 @@ try {
     foreach ($p in $patches) {
         $t0 = Get-Date
         $copy = New-BastionRepoCopy $p.Id
-        $row = [ordered]@{ Id = $p.Id; What = $p.What; Result = ""; CaughtBy = ""; Note = ""; Seconds = 0 }
+        $row = [ordered]@{ Id = $p.Id; What = $p.What; Result = ""; CaughtBy = ""; FirstError = ""; Note = ""; Seconds = 0 }
         $problem = Set-BastionPatch -Root $copy -Patch $p
         if ($problem) {
             $row.Result = "Broken"; $row.CaughtBy = $problem
@@ -164,19 +170,24 @@ try {
             # Narrowest first (the patch's own tests, by name when it gives names), then wider.
             $runs = [System.Collections.Generic.List[object]]::new()
             if (-not $FullSuite) {
-                if (@($p.FullName).Count -gt 0) { [void]$runs.Add(@{ Files = @($p.Tests); Names = @($p.FullName); Tag = "named" }) }
+                $names = @(@($p.FullName) | Where-Object { $_ })
+                if ($names.Count -gt 0) { [void]$runs.Add(@{ Files = @($p.Tests); Names = $names; Tag = "named" }) }
                 [void]$runs.Add(@{ Files = @($p.Tests); Names = @(); Tag = "own" })
             }
             [void]$runs.Add(@{ Files = @(); Names = @(); Tag = "all" })
             $r = $null
             foreach ($run in $runs) {
                 $r = Invoke-BastionChildPester -Root $copy -Files $run.Files -Tag "$($p.Id)-$($run.Tag)" -FullName $run.Names
+                # A stale name filter must fail loudly, not quietly fall through to the wider runs.
+                if ($null -ne $r -and $run.Tag -eq "named" -and [int]$r.Selected -eq 0) { $r = "no-match"; break }
                 if ($null -eq $r -or [int]$r.Failed -gt 0 -or [int]$r.FailedContainers -gt 0) { break }
             }
-            if ($null -eq $r) {
+            if ($r -is [string] -and $r -eq "no-match") {
+                $row.Result = "Broken"; $row.CaughtBy = ("the FullName filter ({0}) selects no tests; update it to the test names as Pester lists them" -f (@($p.FullName) -join "; "))
+            } elseif ($null -eq $r) {
                 $row.Result = "Broken"; $row.CaughtBy = ("the test run did not finish (exit {0}); a crash proves nothing about the tests" -f $script:LastChildExit)
             } elseif ([int]$r.Failed -gt 0) {
-                $row.Result = "Caught"; $row.CaughtBy = (@($r.FailedNames) | Select-Object -First 1)
+                $row.Result = "Caught"; $row.CaughtBy = (@($r.FailedNames) | Select-Object -First 1); $row.FirstError = [string]$r.FirstError
                 $outside = @(@($r.FailedFiles) | Where-Object { $_ -and @($p.Tests) -notcontains $_ })
                 if ($outside.Count -gt 0 -and @(@($r.FailedFiles) | Where-Object { @($p.Tests) -contains $_ }).Count -eq 0) {
                     $row.Note = ("caught only by {0}, not by the patch's own test files ({1}); update Tests in the patch list" -f ($outside -join ", "), (@($p.Tests) -join ", "))
@@ -190,6 +201,7 @@ try {
         $colour = switch ($row.Result) { "Caught" { "Green" } "NotCheckedHere" { "Yellow" } default { "Red" } }
         Write-Host ("  {0,-15} {1}: {2}" -f $row.Result, $p.Id, $p.What) -ForegroundColor $colour
         Write-Host ("                  {0} ({1} s)" -f $row.CaughtBy, $row.Seconds) -ForegroundColor DarkGray
+        if ($row.FirstError) { Write-Host ("                  first error: {0}" -f $row.FirstError) -ForegroundColor DarkGray }
         if ($row.Note) { Write-Host ("                  WARNING: {0}" -f $row.Note) -ForegroundColor Yellow }
         [void]$results.Add([PSCustomObject]$row)
     }

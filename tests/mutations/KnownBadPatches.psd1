@@ -4,7 +4,8 @@
 #       Each one is applied alone to a throwaway copy of the repository, and the Pester suite must
 #       then fail. Find must match the file exactly once; Tests lists the test files expected to
 #       catch it (the whole suite is run when those pass); FullName optionally names the tests to
-#       try first (Pester name wildcards), to keep the run short. NeedsSystem: only the System
+#       try first, as Pester lists them before data expansion (Describe.It, templates such as <Setting>
+#       unexpanded); a filter that selects no test makes the patch broken. NeedsSystem: only the System
 #       tests (CI only) can catch it.
 # Invariants: Never applied to the real repository. When the code a patch targets changes, update
 #             Find (the check reports "broken" until then, never "caught").
@@ -17,7 +18,7 @@
             File = "src/Bastion.Apply.ps1"
             Find = 'Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 1 -Type DWord -Force -ErrorAction Stop'
             Replace = 'Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 1 -Type DWord -Force -ErrorAction Stop; Set-ItemProperty -Path $path -Name AllowRemoteRPC -Value 1 -Type DWord -Force -ErrorAction Stop'
-            FullName = @("*Remote Desktop on this PC*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -27,7 +28,7 @@
             File = "src/Bastion.Recovery.ps1"
             Find = '            if ($name -eq "Spooler") { $spoolerRecorded = $true }'
             Replace = "            if (`$name -eq `"Spooler`") { `$spoolerRecorded = `$true }`n            if (`$name -eq `"LanmanServer`") { continue }"
-            FullName = @("*Server (file sharing) service*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -45,7 +46,7 @@
             File = "src/Bastion.Apply.ps1"
             Find = '-DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop'
             Replace = '-DefaultInboundAction Allow -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop'
-            FullName = @("*Windows Firewall for Domain networks*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -55,7 +56,7 @@
             File = "src/Bastion.Apply.ps1"
             Find = 'Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 1 -Type DWord -Force -ErrorAction Stop'
             Replace = 'Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 0 -Type DWord -Force -ErrorAction Stop'
-            FullName = @("*Remote Desktop on this PC*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -65,7 +66,7 @@
             File = "src/Bastion.Apply.ps1"
             Find = '                        $_.Direction -eq "Inbound" -and ('
             Replace = '                        $true -and ('
-            FullName = @("*Firewall group*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -117,7 +118,7 @@
             File = "src/Bastion.Cve.ps1"
             Find = '                    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop'
             Replace = '                    $null = $Name'
-            FullName = @("*(PRINTNIGHTMARE)*")
+            FullName = @("Round trip: the CVE revert gives back the state from before the CVE fixes.<Setting>: fix, then revert")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
@@ -153,7 +154,7 @@
             File = "src/Bastion.Dns.ps1"
             Find = '                $dohN = Enable-BastionDnsOverHttpsForAdapter -InterfaceGuid $matchGuid -Servers $servers -DohEntries $dohEntries'
             Replace = '                $dohN = Enable-BastionDnsOverHttpsForAdapter -InterfaceGuid $matchGuid -Servers $servers'
-            FullName = @("*DNS on the Ethernet adapter*")
+            FullName = @("Round trip: Undo gives back the state from before Apply.<Setting>: Apply, then Undo")
             Tests = @("System.RoundTrip.Tests.ps1")
             NeedsSystem = $true
         }
