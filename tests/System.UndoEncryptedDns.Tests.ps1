@@ -31,7 +31,7 @@ Describe "Undo keeps encrypted DNS on and plain DNS fallback off" -Tag "System" 
 
         Mock Write-Host { }
         Mock Write-EventLog { }
-        Mock New-EventLog { }
+        Mock New-EventLog { }   # Write-Log may register the event source; recorded as a no-op here
 
         $script:Guid = "{11111111-2222-3333-4444-555555555555}"
         $script:DohBase = "HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\InterfaceSpecificParameters\$($script:Guid)\DohInterfaceSettings\Doh"
@@ -111,7 +111,7 @@ Describe "Undo keeps encrypted DNS on and plain DNS fallback off" -Tag "System" 
             $a.Fallback | Should -BeFalse -Because "Undo turns falling back to plain DNS off (AllowFallbackToUdp false)"
             $a.AutoUpgrade | Should -BeTrue -Because "Undo turns encrypted DNS on (AutoUpgrade true)"
         }
-        Assert-BastionNoSystemChange -Except @("Set-DnsClientServerAddress", "Add-DnsClientDohServerAddress", "Clear-DnsClientCache", "netsh.exe", "New-Item", "New-ItemProperty")
+        Assert-BastionNoSystemChange -Except @("Set-DnsClientServerAddress", "Add-DnsClientDohServerAddress", "Clear-DnsClientCache", "netsh.exe", "New-Item", "New-ItemProperty", "New-EventLog", "Write-EventLog")
     }
 
     It "Undo tells netsh: encrypted DNS on, plain DNS fallback off" {
