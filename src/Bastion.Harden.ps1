@@ -1490,7 +1490,8 @@ function Disable-BastionRemoteDesktopSystem {
             try {
                 Stop-Service -Name TermService -Force -ErrorAction SilentlyContinue
                 Set-Service -Name TermService -StartupType Manual -ErrorAction Stop
-                Write-Status "TermService: stopped and Manual (can be started later if needed)" "Applied"
+                $after = Get-BastionRemoteDesktopSystemStatus
+                Write-Status (Get-BastionTermServiceLockText -Status $after.ServiceStatus -StartType $after.ServiceStartType) "Applied"
             } catch {
                 Write-Status ("TermService stop/config: {0}" -f $_.Exception.Message) "Warn"
             }

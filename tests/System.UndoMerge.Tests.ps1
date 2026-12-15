@@ -630,7 +630,7 @@ Describe "Undo brings back the state from before the first Apply" -Tag "System" 
             $failures | Should -Match "High-risk services: nothing was changed"
             $failures | Should -Match "DNS: nothing was changed"
             $failures | Should -Match "Remote Desktop lock: nothing was changed"
-            $failures | Should -Match "restart the PC"
+            $failures | Should -Match "run Apply again"
         }
 
         It "Y to the older-record question, then cancel at YES: the record is left exactly as it was" {

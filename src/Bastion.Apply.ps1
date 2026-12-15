@@ -276,11 +276,67 @@ function New-BastionRestorePoint {
         Write-Log ("Restore point created: {0}" -f $custom)
         return $true
     } catch {
-        Write-Host ("  Restore point FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
-        Write-Host "  Next step: sysdm.cpl > System Protection > turn on for OS drive > Create." -ForegroundColor Yellow
-        Write-Log ("Restore point failed: {0}" -f $_.Exception.Message) -Level Warning
+        # VM finding 9: plain words on screen; Windows' own error text goes to the log only.
+        Write-Host "  Windows did not create the restore point. Nothing else was changed." -ForegroundColor Red
+        Write-Host "  The most common cause is that System Protection is turned off for the Windows drive (C:)." -ForegroundColor Yellow
+        Write-Host "  What to do: press Start, type sysdm.cpl and press Enter, open the System Protection tab, select the C: drive," -ForegroundColor Yellow
+        Write-Host "  click Configure, choose Turn on system protection, click OK, then try again. Details for support are in the Bastion log." -ForegroundColor Yellow
+        Write-Log ("Restore point failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
         return $false
     }
+}
+
+function Get-BastionDryRunDnsItem {
+    <#
+    .SYNOPSIS
+      Dry Run verdict and words for the DNS section (VM finding 7). Pure.
+    .DESCRIPTION
+      With no eligible adapter Apply changes no DNS, so the preview says so ("none eligible", as
+      main menu D does) instead of "Would change".
+    .OUTPUTS
+      @{ Verdict = "Would change"|"Already OK"|"Skipped"; Detail = [string] }
+    #>
+    param([string]$ProviderName, [string]$Label, [string[]]$Need = @(), [string[]]$Ok = @())
+    $Need = @($Need | Where-Object { $_ }); $Ok = @($Ok | Where-Object { $_ })
+    if ($Need.Count -eq 0 -and $Ok.Count -eq 0) {
+        return @{ Verdict = "Skipped"; Detail = "Live adapters: none eligible (same as main menu D), so Apply would not change DNS" }
+    }
+    if ($Need.Count -eq 0) {
+        return @{ Verdict = "Already OK"; Detail = ("{0}-first on: {1} (VPN may still override while connected)" -f $ProviderName, ($Ok -join ", ")) }
+    }
+    if ($Ok.Count -gt 0) {
+        return @{ Verdict = "Would change"; Detail = ("Snapshot prior DNS (encrypted), then set {0} on: {1}; already OK: {2}" -f $ProviderName, ($Need -join ", "), ($Ok -join ", ")) }
+    }
+    return @{ Verdict = "Would change"; Detail = ("Snapshot prior DNS (encrypted), then set {0} ({1}) on: {2}" -f $ProviderName, $Label, ($Need -join ", ")) }
+}
+
+function Get-BastionDryRunRdpTriadItem {
+    <#
+    .SYNOPSIS
+      Dry Run line for Remote Desktop as it is now (VM finding 7). Pure.
+    .DESCRIPTION
+      "Already OK" only when Remote Desktop is off at the system switch and its firewall group is
+      closed. Otherwise it is information (no counter), never "Already OK".
+    #>
+    param([string]$GroupLabel, [bool]$GroupOpen, [string]$SystemLabel, [string]$ServiceStatus, [string]$StartType)
+    $facts = ("Firewall group={0}; system={1}; TermService={2}/{3}" -f $GroupLabel, $SystemLabel, $ServiceStatus, $StartType)
+    if ($SystemLabel -eq "DENIED" -and -not $GroupOpen) {
+        return @{ Verdict = "Already OK"; Detail = ("Remote Desktop is off. {0}" -f $facts) }
+    }
+    return @{ Verdict = "Info"; Detail = ("Remote Desktop is on or partly open now (other computers may be able to connect). {0}. The Firewall and RdpHostLock sections are what turn it off." -f $facts) }
+}
+
+function Get-BastionTermServiceLockText {
+    <#
+    .SYNOPSIS
+      What Apply's Remote Desktop lock says about Remote Desktop Services, from the state Windows
+      reports after the change (VM finding 5). Pure.
+    #>
+    param([string]$Status, [string]$StartType)
+    if ($Status -eq "Stopped") {
+        return ("Remote Desktop Services (TermService): stopped, start type {0}" -f $StartType)
+    }
+    return ("Remote Desktop Services (TermService): start type {0}; Windows shows it {1} (another Windows feature, for example a virtual machine's console, can start it again). Remote Desktop itself stays off (fDenyTSConnections=1), so other computers cannot sign in with it." -f $StartType, $Status.ToLowerInvariant())
 }
 
 function Invoke-DryRun {
@@ -352,8 +408,8 @@ function Invoke-DryRun {
         try {
             $rdg = Get-BastionFirewallGroupInboundStatus -DisplayGroup "Remote Desktop"
             $rdp = Get-BastionRemoteDesktopSystemStatus
-            Show-DryItem "RDP triad (live)" "Already OK" ("Firewall group={0}; system={1}; TermService={2}/{3}" -f `
-                $rdg.Label, $rdp.SystemLabel, $rdp.ServiceStatus, $rdp.ServiceStartType)
+            $triad = Get-BastionDryRunRdpTriadItem -GroupLabel $rdg.Label -GroupOpen ([bool]$rdg.Open) -SystemLabel $rdp.SystemLabel -ServiceStatus $rdp.ServiceStatus -StartType $rdp.ServiceStartType
+            Show-DryItem "RDP triad (live)" $triad.Verdict $triad.Detail
         } catch {
             Show-DryItem "RDP triad (live)" "Skipped" "Could not query RDP host status"
         }
@@ -425,13 +481,8 @@ function Invoke-DryRun {
                     else { $need += $a.Name }
                 } catch { $need += $a.Name }
             }
-            if ($need.Count -eq 0 -and $ok.Count -gt 0) {
-                Show-DryItem "DNS" "Already OK" ("{0}-first on: {1} (VPN may still override while connected)" -f $prov.DisplayName, ($ok -join ", "))
-            } elseif ($ok.Count -gt 0) {
-                Show-DryItem "DNS" "Would change" ("Snapshot prior DNS (encrypted), then set {0} on: {1}; already OK: {2}" -f $prov.DisplayName, ($need -join ", "), ($ok -join ", "))
-            } else {
-                Show-DryItem "DNS" "Would change" ("Snapshot prior DNS (encrypted), then set eligible adapters to {0} ({1})" -f $prov.DisplayName, $label)
-            }
+            $dnsItem = Get-BastionDryRunDnsItem -ProviderName $prov.DisplayName -Label $label -Need $need -Ok $ok
+            Show-DryItem "DNS" $dnsItem.Verdict $dnsItem.Detail
         } catch {
             Show-DryItem "DNS" "Would change" ("Snapshot prior DNS if needed; set eligible adapters to {0}" -f $prov.DisplayName)
         }
@@ -1231,7 +1282,7 @@ function Write-BastionUndoSaveBlocked {
       record could not be saved first (16.0.2 review 3). Listed in the Apply summary (Failed).
     #>
     param([Parameter(Mandatory)][string]$Section)
-    Write-Status ("{0}: nothing was changed. Bastion saves what it is about to change before it changes it, so Undo can put it back, and that save did not work this time. What to do: restart the PC, start Bastion again and run Apply again. If this keeps happening, tell us at https://www.operationlockedin.com/bastion." -f $Section) "Failed"
+    Write-Status ("{0}: nothing was changed. Bastion saves what it is about to change before it changes it, so Undo can put it back, and that save did not work this time (the message about the undo record above says why and what to do). Then run Apply again." -f $Section) "Failed"
 }
 
 function Invoke-ApplyHardening {
@@ -1277,6 +1328,8 @@ function Invoke-ApplyHardening {
         ProgramsInstalled = 0; ServicesDisabled = 0
     }
     $script:ApplyFailures = [System.Collections.Generic.List[string]]::new()
+    # VM finding 4: the "undo record could not be saved" message is shown once per Apply.
+    $script:BastionUndoSaveProblemShown = $false
     $disabledServices = [System.Collections.Generic.List[object]]::new()
     $undoTrack = @{
         Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -1630,9 +1683,13 @@ function Invoke-ApplyHardening {
                 try {
                     Stop-Service -Name TermService -Force -ErrorAction SilentlyContinue
                     Set-Service -Name TermService -StartupType Manual -ErrorAction Stop
-                    Write-Status "TermService: stopped and Manual" "Applied"
+                    # VM finding 5: report the state Windows really shows now, not "stopped" unchecked
+                    # (Windows, or a virtual machine's remote console, may start it again at once).
+                    $after = Get-BastionRemoteDesktopSystemStatus
+                    Write-Status (Get-BastionTermServiceLockText -Status $after.ServiceStatus -StartType $after.ServiceStartType) "Applied"
                 } catch {
-                    Write-Status ("TermService: {0}" -f $_.Exception.Message) "Warn"
+                    Write-Log ("TermService could not be set to Manual: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+                    Write-Status "Remote Desktop Services: Bastion could not set it to Manual. Remote Desktop itself stays off (fDenyTSConnections=1). Details for support are in the Bastion log." "Warn"
                 }
                 $undoTrack.RdpHostLocked = $true
             }

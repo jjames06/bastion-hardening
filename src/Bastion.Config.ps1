@@ -60,6 +60,8 @@ $script:BastionInstanceMutex = $null
 $script:BastionInstanceMutexName = "Global\OperationLockedIn.Bastion.SingleInstance"
 # Plain words shown once at start when the mutex name was taken by another account (or $null).
 $script:BastionInstanceNotice = $null
+# True once this Apply has shown that the undo record could not be saved (VM finding 4: once, not per part).
+$script:BastionUndoSaveProblemShown = $false
 
 function Test-BastionSharingViolation {
     <# True when an exception (or one it wraps) is "the file is in use" (sharing or lock violation). #>
@@ -72,6 +74,39 @@ function Test-BastionSharingViolation {
         $e = $e.InnerException
     }
     return $false
+}
+
+function Get-BastionDataFolderWriteProblemText {
+    <#
+    .SYNOPSIS
+      Plain words for why Bastion could not create or write a file in its data folder, and what
+      to do (VM finding 3 and 4, December 14, 2026). Pure. The raw exception goes to the log only.
+    .DESCRIPTION
+      Access denied (UnauthorizedAccessException, or HRESULT 0x80070005) names the folder's
+      permissions; a full disk (0x80070070 ERROR_DISK_FULL, 0x80070027 ERROR_HANDLE_DISK_FULL)
+      names free space; anything else gets a plain fallback.
+    #>
+    param($Exception, [string]$Folder)
+    $kind = "Other"
+    $e = $Exception
+    while ($e) {
+        $h = 0
+        try { $h = [int]$e.HResult } catch { $h = 0 }
+        if ($e -is [System.UnauthorizedAccessException] -or $h -eq -2147024891) { $kind = "Denied"; break }
+        if ($h -eq -2147024784 -or $h -eq -2147024857) { $kind = "DiskFull"; break }
+        $e = $e.InnerException
+    }
+    switch ($kind) {
+        "Denied" {
+            return ("Windows refused to let Bastion add or change files in its data folder ({0}). The most likely cause is that the folder's permissions were changed. What to do: right-click that folder, choose Properties > Security, and make sure Administrators and SYSTEM have Full control (that is how Bastion sets it up), then start Bastion again. If you cannot fix it, tell us at https://www.operationlockedin.com/bastion." -f $Folder)
+        }
+        "DiskFull" {
+            return ("The disk that holds Bastion's data folder ({0}) is full. What to do: free some space on that drive (for example with Settings > System > Storage), then start Bastion again." -f $Folder)
+        }
+        default {
+            return ("Windows did not let Bastion write to its data folder ({0}). What to do: restart the PC, then start Bastion again. If this keeps happening, tell us at https://www.operationlockedin.com/bastion. Details for support are in the Bastion log." -f $Folder)
+        }
+    }
 }
 
 function Enter-BastionSingleInstance {
@@ -114,7 +149,10 @@ function Enter-BastionSingleInstance {
         $fs = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     } catch {
         if (Test-BastionSharingViolation -Exception $_.Exception) { return @{ Ok = $false; Message = $other; Notice = $null } }
-        return @{ Ok = $false; Message = ($closedText -f $_.Exception.Message); Notice = $null }
+        # VM finding 3: plain words and the likely cause (the folder's permissions); the raw
+        # exception goes to the log (and the Windows Application event log) only.
+        Write-Log ("Single-instance lock file could not be opened: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        return @{ Ok = $false; Message = ("Bastion did not start, and nothing on your PC was changed. It could not open the file it uses to keep to one window. {0}" -f (Get-BastionDataFolderWriteProblemText -Exception $_.Exception -Folder $LockDirectory)); Notice = $null }
     }
     $squatText = "A program running as another account has taken the name Bastion used, in earlier versions, to keep to one window. That cannot stop Bastion now (it uses a lock only administrators can touch), but it is unusual. If you did not expect it, run a full Microsoft Defender scan."
     $notice = $null
@@ -173,7 +211,8 @@ function Enter-BastionSingleInstance {
         return @{ Ok = $true; Message = $null; Notice = $notice }
     } catch {
         if ($fs) { try { $fs.Dispose() } catch { $fs = $null } }
-        return @{ Ok = $false; Message = ($closedText -f $_.Exception.Message); Notice = $null }
+        Write-Log ("Single-instance check failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        return @{ Ok = $false; Message = ($closedText -f "Windows reported an unexpected error; details for support are in the Bastion log"); Notice = $null }
     }
 }
 
@@ -1640,7 +1679,7 @@ function Save-BastionConfig {
         Write-Log ("Config save failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
         $kept = "Your choices apply until Bastion closes, but you will need to choose them again next time."
         if ($hadFile) { $kept = "The choices saved earlier were kept. Your new choices apply until Bastion closes." }
-        Write-Status ("Bastion could not save your choices ({0}). {1}" -f $_.Exception.Message, $kept) "Warn"
+        Write-Status ("Bastion could not save your choices. {0} {1}" -f $kept, (Get-BastionDataFolderWriteProblemText -Exception $_.Exception -Folder ([string]$script:Config.LogDirectory))) "Warn"
     }
 }
 
@@ -1669,7 +1708,8 @@ function Load-BastionConfig {
         return
     }
     if ($cfgState.State -ne "Ok") {
-        Write-Status ("Bastion could not read your saved choices ({0}): {1}. Bastion starts with its default choices for this session; nothing on your PC was changed. Check your choices in main menu 4 before you run Apply." -f $script:configFile, $cfgState.Detail) "Warn"
+        Write-Log ("Saved choices could not be read: {0}" -f $cfgState.Detail) -Level Warning -NoConsole
+        Write-Status ("Bastion could not read your saved choices ({0}): the file is damaged or incomplete. Bastion starts with its default choices for this session; nothing on your PC was changed. Check your choices in main menu 4 before you run Apply." -f $script:configFile) "Warn"
         return
     }
     try {
@@ -2154,9 +2194,15 @@ function Save-UndoData($Data) {
         Write-BastionRecordFileAtomic -Path $script:undoFile -Content ($Data | ConvertTo-Json -Depth 10)
         return $true
     } catch {
-        $kept = ""
-        if ($hadRecord) { $kept = " The earlier undo record was kept as it was." }
-        Write-Status ("Bastion could not save the undo record for this Apply ({0}).{1} Bastion does not change the parts it could not record. System Restore can still take the PC back if you need it." -f $_.Exception.Message, $kept) "Failed"
+        # VM finding 4: the raw exception (with its .tmp path) goes to the log only, and the
+        # customer sees the message once per Apply, not once per part that tries to save.
+        Write-Log ("Undo record save failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        if (-not $script:BastionUndoSaveProblemShown) {
+            $script:BastionUndoSaveProblemShown = $true
+            $kept = ""
+            if ($hadRecord) { $kept = " The earlier undo record was kept as it was." }
+            Write-Status ("Bastion could not save the undo record for this Apply.{0} Bastion does not change the parts it could not record. System Restore can still take the PC back if you need it. {1}" -f $kept, (Get-BastionDataFolderWriteProblemText -Exception $_.Exception -Folder ([string]$script:Config.LogDirectory))) "Failed"
+        }
         return $false
     }
 }
@@ -2280,7 +2326,10 @@ function Get-BastionRecordProblemText {
     if ([string]$FileState.State -eq "Untrusted") {
         return ("is not trusted, because {0}. Another Windows account may have written it, so Bastion does not use it" -f $FileState.Detail)
     }
-    return ("could not be read ({0})" -f $FileState.Detail)
+    # VM finding 9: the parser's own text (for example "Invalid object passed in ...") goes to the
+    # log only.
+    Write-Log ("Record could not be read: {0}" -f $FileState.Detail) -Level Warning -NoConsole
+    return "could not be read (the file is damaged or incomplete)"
 }
 
 function Backup-BastionUnreadableFile {

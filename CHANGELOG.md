@@ -284,7 +284,22 @@ Print Spooler.
   zip tool, not only Windows Explorer.
 - **Damaged or incomplete Bastion files.** Bastion now says in plain words that it stopped
   before changing anything, and shows the three steps to fix it, including where to download
-  a fresh copy. The technical details are still shown below for support.
+  a fresh copy. The technical details are still shown below for support, and they no longer
+  mention developer steps.
+- **Plain error messages.** When Windows refuses Bastion access to its own data folder, or a
+  restore point cannot be created, or a saved record is damaged, Bastion now says in plain
+  words what happened, the most likely cause (for example the folder's permissions, or System
+  Protection turned off) and what to do. The raw Windows error text goes to the Bastion log
+  only. If the undo record cannot be saved during Apply, that message now appears once, not
+  once for each part of Apply.
+- **Messages that say what really happened.** Dry Run no longer says it would change DNS when
+  no network adapter is eligible, and no longer marks Remote Desktop "Already OK" while it is
+  on. Apply now checks Remote Desktop Services after its change and reports what Windows
+  shows (it can be started again by Windows; Remote Desktop itself stays off). Undo's list
+  before YES, and its result lines, now show the setting Undo really keeps when it keeps one
+  stronger than the record (Remote Registry stays Disabled; a firewall profile that was off is
+  "kept stronger", not "restored"). The CVE revert counts a setting it kept secure as "kept
+  secure", not "reverted".
 
 ### Changed
 - **Print Spooler and Undo:** Undo restores Print Spooler to its recorded start type instead

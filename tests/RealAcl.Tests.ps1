@@ -489,6 +489,31 @@ Describe "One Bastion window at a time (review 3, item 6)" -Skip:(-not $script:E
         ($ids -join ",") | Should -Be "S-1-5-18,S-1-5-32-544"
     }
 
+    It "VM finding 3: a lock file the folder's permissions refuse is explained plainly (permissions, not another window)" {
+        $script:BastionInstanceMutexName = New-TestMutexName
+        if (Test-Path -LiteralPath $script:LockFile) { [System.IO.File]::Delete($script:LockFile) }
+        $saved = Get-Acl -LiteralPath $script:LockDir
+        $acl = Get-Acl -LiteralPath $script:LockDir
+        # The VM step 31 deny: on the folder only, add file and add folder, for Administrators.
+        $deny = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            (New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")),
+            ([System.Security.AccessControl.FileSystemRights]::CreateFiles -bor [System.Security.AccessControl.FileSystemRights]::CreateDirectories),
+            [System.Security.AccessControl.InheritanceFlags]::None, [System.Security.AccessControl.PropagationFlags]::None, "Deny")
+        $acl.AddAccessRule($deny)
+        & $script:RealSetAcl -LiteralPath $script:LockDir -AclObject $acl
+        try {
+            $r = Enter-BastionSingleInstance -LockDirectory $script:LockDir
+            $r.Ok | Should -BeFalse
+            $r.Message | Should -Match "permissions"
+            $r.Message | Should -Match "Full control"
+            $r.Message | Should -Not -Match "Exception calling"
+            $r.Message | Should -Not -Match "Another Bastion window"
+            $r.Message | Should -Not -Match "sign out the other accounts"
+        } finally {
+            & $script:RealSetAcl -LiteralPath $script:LockDir -AclObject $saved
+        }
+    }
+
     It "review 4: a data folder that fails the check never gets a lock file (fail closed)" {
         $script:BastionInstanceMutexName = New-TestMutexName
         $plain = Join-Path $TestDrive "plainlock\Bastion"

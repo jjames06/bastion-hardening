@@ -228,8 +228,12 @@ explained.
 14. **Dry Run.** Press `1` and Enter.
 
     Expected: a report that lists each of the four sections and what Apply would change, and a
-    summary line with counts. The report says it is a preview. Press a key to return to the
-    menu.
+    summary line with counts. The report says it is a preview. Remote Desktop is on (step 6),
+    so the `[RDP triad (live)]` line must **not** say `Already OK`; it should look like "Remote
+    Desktop is on or partly open now ...". If no network adapter is eligible for DNS (for
+    example a virtual machine's adapter), the DNS line should look like "Skipped: Live adapters:
+    none eligible (same as main menu D), so Apply would not change DNS", not "Would change".
+    Press a key to return to the menu.
 
     Check it changed nothing: in PowerShell run `Save-TestState after-dryrun` and then
     `Compare-TestState before after-dryrun`. Expected: five lines that each end in `same`.
@@ -241,8 +245,11 @@ explained.
 
     Expected: a message that the restore point was created. Back at the main menu, the restore
     status line should look like "Restore status: recent point OK (...)". If Windows refuses
-    (System Protection off), turn it on first: press Start, type `sysdm.cpl`, open **System
-    Protection**, select the system drive, **Configure**, **Turn on system protection**.
+    (System Protection off), the red line should look like "Windows did not create the restore
+    point. Nothing else was changed.", followed by the likely cause (System Protection off) and
+    the steps to turn it on, with no raw Windows error text. Turn it on: press Start, type
+    `sysdm.cpl`, open **System Protection**, select the system drive, **Configure**, **Turn on
+    system protection**, then create the restore point again.
 
 16. **First Apply.** Press `8` and Enter. Answer the prompts and type `YES` (capitals) when
    asked. (If Bastion first says "Bastion found an undo record from an older version", this PC
@@ -253,7 +260,10 @@ explained.
     and Failed counts. Failed should be 0; if it is not, write down each line under
     "Failures". One line should look like "Captured DNS snapshot for 1 eligible adapter(s)
     (stored encrypted)", and, because DNS really changed, "DNS/DoH were applied during this
-    run". No line shows only the word `True` (record a FAIL if one does). When asked "Run
+    run". No line shows only the word `True` (record a FAIL if one does). The Remote Desktop
+    lock line should look like "Remote Desktop Services (TermService): stopped, start type
+    Manual", or, if Windows started it again at once, "... start type Manual; Windows shows it
+    running ... Remote Desktop itself stays off". Write down which one. When asked "Run
     security audit now (Y/N)?", answer `N`.
 
     Then, in PowerShell: `Save-TestState after-apply1` and
@@ -319,8 +329,10 @@ explained.
       Remote Assistance and File and Printer Sharing groups that were on before: they stay off.
       Every Network Discovery and mDNS rule is exactly as before (the rule you turned off in
       step 7 is still off). Any other difference is a FAIL.
-    - `rdp.csv` differs: Remote Desktop is now **off** (`fDenyTSConnections` 1) and Remote
-      Desktop Services is Manual and not running. That is the 16.0.2 rule, not a bug.
+    - `rdp.csv` differs: Remote Desktop is now **off** (`fDenyTSConnections` 1). That is the
+      16.0.2 rule, not a bug. Remote Desktop Services (TermService) is Manual; it may still be
+      running, because Windows (or a virtual machine's console) can start it by itself. That is
+      fine: with `fDenyTSConnections` 1 nobody can sign in with Remote Desktop.
 
     If anything else differs, copy the whole output into your notes. That is a finding: do not
     release until it is explained.
@@ -421,8 +433,11 @@ change you made yourself after the first Undo.
     Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ResetServerAddresses
     ```
 
-    (Use the start types `before\services.csv` shows if they differ. Leave Remote Registry as
-    it is: Windows ships it Disabled.) Turn Remote Desktop back
+    These are the start types Windows ships (SSDP Discovery Manual, Print Spooler Automatic).
+    If this PC used other start types before you began the test, use those instead. Do not copy
+    Print Spooler from `before\services.csv`: it shows Disabled there, because you turned it off
+    in step 8, before step 9 saved `before`. Leave Remote Registry as it is: Windows ships it
+    Disabled. Turn Remote Desktop back
     to how you like it. Expected: no output. If you closed PowerShell since step 23, run the
     `$nic = ...` line from step 23 first.
 
@@ -441,7 +456,9 @@ change you made yourself after the first Undo.
     - "To fix this:" followed by three numbered steps: download again from
       `https://www.operationlockedin.com/bastion` (or the GitHub releases page), extract the
       whole zip into a new, empty folder, and start `Bastion-Hardening.bat` from that folder.
-    - "Details for support:" with a line naming `Bastion.Dns.ps1`, and the folder path.
+    - "Details for support:" with a line naming `Bastion.Dns.ps1` that ends "To fix it,
+      download a fresh copy of the official release and extract it into a new, empty folder."
+      (it must not say "regenerate MANIFEST"), and the folder path.
     - "Press any key to exit...". The main menu never appears.
 
     Press a key to close it. Then delete the spare copy:
@@ -457,35 +474,71 @@ change you made yourself after the first Undo.
 
     Start Bastion from `C:\BastionTest\bastion-hardening-v16.0.2`, press `9`, then `1`.
 
-    Expected: red "Bastion's undo record could not be read (...)", then "Nothing was
+    Expected: red "Bastion's undo record could not be read (the file is damaged or
+    incomplete)." with no parser text such as "Invalid object passed in", then "Nothing was
     changed.", how to use Windows System Restore or the Recovery hubs instead, and that the
     file was left in place. Bastion does **not** ask for YES. Press a key, then `0` to exit.
     Then delete the test file: `Remove-Item "C:\ProgramData\Bastion\Bastion-LastApply.json"`.
 
 31. **A save that does not work: Apply changes nothing in that part.** Close Bastion. In
-    PowerShell, stop administrators from adding files to the data folder for a moment:
+    PowerShell, first save the data folder's permissions exactly as they are, then stop
+    administrators from adding files to that folder (the folder only, not the files in it):
 
     ```powershell
-    icacls C:\ProgramData\Bastion /deny "*S-1-5-32-544:(OI)(CI)(WD,AD)"
+    icacls C:\ProgramData\Bastion /save C:\BastionTest\bastion-acl.txt
+    $aclBefore = icacls C:\ProgramData\Bastion
+    icacls C:\ProgramData\Bastion /deny "*S-1-5-32-544:(WD,AD)"
     Save-TestState before-savefail
     ```
 
+    Expected: the two `icacls` lines that change or save something each say they processed 1
+    file. Why `/save` and `/restore`: Microsoft's
+    icacls page says `/deny` adds a deny entry "and the same permissions in any explicit grant
+    are removed", so removing the deny later (`/remove:d`) would not give Administrators those
+    rights back. Restoring the saved copy puts the permissions back exactly. Why the deny has no
+    `(OI)(CI)`: with them, the files inside are refused too and Bastion stops at start (see the
+    second half of this step), so Apply's save is never reached.
+
     Start Bastion, check the four sections from step 13 are chosen, press `8`, type `YES`.
 
-    Expected: for each part, a red line that should look like "Windows Firewall: nothing was
-    changed. Bastion saves what it is about to change before it changes it, so Undo can put it
-    back, and that save did not work this time. What to do: restart the PC, start Bastion again
-    and run Apply again. ..." (and the same for High-risk services, DNS and Remote Desktop
-    lock). The SUMMARY lists them under Failures. Exit Bastion (`0`), then in PowerShell:
+    Expected: **once**, a red line that should look like "Bastion could not save the undo record
+    for this Apply. ... Windows refused to let Bastion add or change files in its data folder
+    (C:\ProgramData\Bastion). The most likely cause is that the folder's permissions were
+    changed. What to do: ... make sure Administrators and SYSTEM have Full control ...". It
+    must not contain raw text such as `Exception calling` or a `.tmp` file name. Then, for each
+    part, a red line that should look like "Windows Firewall: nothing was changed. Bastion saves
+    what it is about to change before it changes it, so Undo can put it back, and that save did
+    not work this time (the message about the undo record above says why and what to do). Then
+    run Apply again." (the same for High-risk services and Remote Desktop lock; DNS shows such a
+    line only if a network adapter is eligible for DNS). The SUMMARY lists them under Failures.
+    Exit Bastion (`0`).
+
+    **Second half: the start-up message.** In PowerShell:
 
     ```powershell
-    icacls C:\ProgramData\Bastion /remove:d "*S-1-5-32-544"
+    icacls C:\ProgramData /restore C:\BastionTest\bastion-acl.txt
+    icacls C:\ProgramData\Bastion /deny "*S-1-5-32-544:(OI)(CI)(WD,AD)"
+    ```
+
+    Start Bastion. Expected: it does not start, and a line should look like "Bastion did not
+    start, and nothing on your PC was changed. It could not open the file it uses to keep to
+    one window. Windows refused to let Bastion add or change files in its data folder ... The
+    most likely cause is that the folder's permissions were changed ...". It must not say
+    another Bastion window is open, and it must not contain `Exception calling`. Press a key to
+    close it. Then put the permissions back and check:
+
+    ```powershell
+    icacls C:\ProgramData /restore C:\BastionTest\bastion-acl.txt
+    Compare-Object $aclBefore (icacls C:\ProgramData\Bastion)
     Save-TestState after-savefail
     Compare-TestState before-savefail after-savefail
     ```
 
-    Expected: the `icacls` line says it processed 1 file, and five lines that each end in
-    `same` (Apply changed nothing). If anything differs, that is a finding.
+    Expected: the `icacls` line says it processed 1 file, then nothing from `Compare-Object`
+    (the permissions are exactly as before), then five lines that each end in `same` (Apply
+    changed nothing). If
+    anything differs, that is a finding. (`icacls <folder> /restore <file>` applies the saved
+    permissions to the matching names inside `<folder>`, so it is given `C:\ProgramData`.)
 
 32. **Optional: a data folder Bastion did not make is never used.** Close Bastion. In
     PowerShell:
@@ -532,7 +585,10 @@ question appears and that both answers do what they say. Do Parts A to F first.
     `YES`. Exit with `0`.
 
     Expected: the banner shows **16.0**; Apply and Undo both finish. (16.0 may print things
-    16.0.2 fixes; that is fine here.)
+    16.0.2 fixes; that is fine here.) 16.0 uses `C:\ProgramData\Bastion` here, not
+    `C:\Temp\Bastion`: it uses an existing Bastion data folder when it finds one, and Parts A to
+    F made that folder. So its undo record from this step is in `C:\ProgramData\Bastion`, where
+    16.0.2 finds it in step 36.
 
 35. **Change something yourself.** In PowerShell (paste the block from step 5 first if you
     closed the window):
@@ -549,10 +605,9 @@ question appears and that both answers do what they say. Do Parts A to F first.
     `C:\BastionTest\bastion-hardening-v16.0.2\Bastion-Hardening.bat`, check the same four
     sections are chosen (step 13) and press `8`.
 
-    (When 16.0.2 starts, a line should look like "Bastion now keeps its records in
-    C:\ProgramData\Bastion ... It copied Bastion-Config.json, Bastion-LastApply.json from the
-    older folder C:\Temp\Bastion. The originals were left there". That is the one-time copy of
-    16.0's files. Write it down.)
+    (There is no "It copied ... from the older folder C:\Temp\Bastion" line here: 16.0 already
+    wrote its record into `C:\ProgramData\Bastion` in step 34. That one-time copy is what a PC
+    that had only 16.0 before sees, at its first 16.0.2 start, as described in step 10.)
 
     Expected, before the YES prompt, yellow lines that should look like:
     "Bastion found an undo record from an older version (16.0)." and "That version did not mark
@@ -613,7 +668,10 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Compare-TestState before4 after-undo4
     ```
 
-    Expected: before YES, the list Undo shows includes RemoteRegistry (Manual). After Undo,
+    Expected: before YES, the list Undo shows includes a line that should look like
+    "RemoteRegistry (Disabled, never weaker than Windows' default; the record says Manual)", and
+    Undo then prints "Service RemoteRegistry kept Disabled (the record says Manual; see the note
+    below)", not "restored". After Undo,
     `services.csv` ends in `same`: RemoteRegistry is still **Disabled**. The 16.0 record says
     RemoteRegistry was Manual before the 16.0 Apply, but Windows ships Remote Registry
     Disabled, and Undo never sets it weaker than that. After the line "Undo finished", a cyan
@@ -628,7 +686,10 @@ question appears and that both answers do what they say. Do Parts A to F first.
     should look like "Note: Firewall group 'Network Discovery': this undo record is from an
     older Bastion and does not say which of its rules were on, so Bastion turned on only the
     12 rule(s) Windows itself turns on by default and left the other 15 off." (the numbers can
-    differ on another Windows build).
+    differ on another Windows build). A third line, for mDNS, should look like "Note: Firewall
+    group 'mDNS': ... so Bastion turned on the 3 rule(s) Windows itself turns on by default
+    (that is every rule in this group). To change these rules: press Start, type wf.msc ...".
+    It must not say "left the other 0 off" or "To change network discovery".
 40. **The group equals Windows' own default.** In PowerShell run:
 
     ```powershell
@@ -680,6 +741,9 @@ question appears and that both answers do what they say. Do Parts A to F first.
     look like "Windows Firewall for Public networks: the record says the firewall was off and
     incoming connections were allowed by default before Apply. Bastion kept the firewall on and
     blocking incoming connections ... Windows Security > Firewall and network protection."
+    The Undo line for that profile should look like "Firewall profile Public kept stronger than
+    the record (on: True, inbound: Block, outbound: Block); see the note below", not
+    "restored".
 
     Check: `Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultInboundAction,
     DefaultOutboundAction` shows `True` for all three, Public inbound `Block`, and Public
@@ -690,11 +754,28 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
 ## Part I: the old Defender health task from an older Bastion
 
-46. **Set up the old task with 16.0.** Start Bastion 16.0 (from Part G), open Recovery (main
-    menu 9) > 6 > Defender > 5, choose 4 and answer Y to install the daily Defender health task.
-    Close Bastion. In PowerShell run
-    `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).Actions.Arguments`.
-    Expected: a path under `C:\Temp\Bastion`.
+46. **Set up the old task with 16.0.** 16.0 uses `C:\ProgramData\Bastion` when it exists (see
+    step 34), and a task there is already safe, so 16.0.2 would rightly ask nothing. To set up
+    the case this part tests (a PC that had 16.0 first, with its files in `C:\Temp\Bastion`),
+    hold the 16.0.2 folder aside while 16.0 runs. Close every Bastion window. In PowerShell:
+
+    ```powershell
+    Rename-Item C:\ProgramData\Bastion Bastion-held
+    ```
+
+    Start Bastion 16.0 (from Part G), open Recovery (main menu `9`) > `6` > `2` (Defender) >
+    `5`, choose `4` and answer `Y` to install the daily Defender health task. Close Bastion. In
+    PowerShell run:
+
+    ```powershell
+    (Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).Actions.Arguments
+    Test-Path C:\ProgramData\Bastion
+    Rename-Item C:\ProgramData\Bastion-held Bastion
+    ```
+
+    Expected: a path under `C:\Temp\Bastion`, then `False` (16.0 did not make a new
+    `C:\ProgramData\Bastion`), and no output from the last line (the 16.0.2 folder is back). If
+    the second line says `True`, stop and write it down: do not delete either folder.
 
 47. **Start 16.0.2 and answer Y.** Expected, right after start: a yellow line "Important: a
     security risk from an older Bastion", the old script path, and "Type Y to move it, or N to
@@ -704,11 +785,12 @@ question appears and that both answers do what they say. Do Parts A to F first.
     the path is now `C:\ProgramData\Bastion\Bastion-DefenderUpdateHealth.ps1`. Close and start
     Bastion again: no question this time.
 
-48. **Answer N.** Repeat step 46 (16.0 installs the task again in `C:\Temp\Bastion`), start
-    16.0.2 and type `N`. Expected: "The old daily Defender health task is turned off." Check:
+48. **Answer N.** Repeat step 46 exactly, including holding the folder aside and putting it
+    back (16.0 installs the task again in `C:\Temp\Bastion`), start 16.0.2 and type `N`.
+    Expected: "The old daily Defender health task is turned off." Check:
     `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).State` shows `Disabled`. Start
-    16.0.2 again: only an information line, no question. Remove the task in Recovery > 6 >
-    Defender > 5, option 5.
+    16.0.2 again: only an information line, no question. Remove the task in Recovery (main menu
+    `9`) > `6` > `2` (Defender) > `5`, option `5`.
 
 ## Part J: the CVE revert never puts back a risky setting
 
@@ -720,7 +802,9 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
     In Bastion use menu C to run the WDigest fix, then Recovery (main menu 9) > 7 to revert the
     CVE fixes. Expected: a line that should look like "Kept secure: WDigest sign-in caching was
-    on before; it keeps Windows passwords readable in memory. Bastion kept it off (0)." Check:
+    on before; it keeps Windows passwords readable in memory. Bastion kept it off (0).", then
+    "CVE revert finished: reverted 0, kept secure 1, could not revert 0." (not "reverted 1").
+    Check:
     `Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest -Name UseLogonCredential -ErrorAction SilentlyContinue`
     shows `UseLogonCredential : 0`. If it shows `1`, record a FAIL.
 

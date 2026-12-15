@@ -424,6 +424,68 @@ function Test-BastionUndoRecordHasWork {
     return $false
 }
 
+function Get-BastionUndoServicePreviewLabel {
+    <#
+    .SYNOPSIS
+      "Name (start type)" for the list before the Undo YES prompt, with the start type Undo will
+      really set (VM finding 8: Remote Registry shows Disabled, not the recorded Manual). Pure.
+    #>
+    param([string]$Name, [string]$Recorded)
+    $plan = Get-BastionServiceUndoStartType -Name $Name -Recorded $Recorded
+    if (-not $plan.StartType) { return ("{0} (left as it is)" -f $Name) }
+    $rec = $Recorded
+    if ([string]::Equals($rec, "AutomaticDelayedStart", [StringComparison]::OrdinalIgnoreCase)) { $rec = "Automatic" }
+    if ([string]::Equals([string]$plan.StartType, $rec, [StringComparison]::OrdinalIgnoreCase)) { return ("{0} ({1})" -f $Name, $plan.StartType) }
+    if ([string]::IsNullOrWhiteSpace($Recorded)) { return ("{0} ({1}; the record did not say)" -f $Name, $plan.StartType) }
+    return ("{0} ({1}, never weaker than Windows' default; the record says {2})" -f $Name, $plan.StartType, $Recorded)
+}
+
+function Get-BastionServiceUndoStatusText {
+    <#
+    .SYNOPSIS
+      The line Undo prints for one service (VM finding 8): "restored" only when the recorded
+      start type was put back; otherwise what was set and why. Pure.
+    #>
+    param([string]$Name, [string]$Recorded, $Plan)
+    $st = [string]$Plan.StartType
+    $rec = $Recorded
+    if ([string]::Equals($rec, "AutomaticDelayedStart", [StringComparison]::OrdinalIgnoreCase)) { $rec = "Automatic" }
+    if ([string]::Equals($st, $rec, [StringComparison]::OrdinalIgnoreCase)) { return ("Service {0} start type restored to {1}" -f $Name, $st) }
+    if ([string]::IsNullOrWhiteSpace($Recorded)) { return ("Service {0} start type set to {1} (the record did not say; see the note below)" -f $Name, $st) }
+    return ("Service {0} kept {1} (the record says {2}; see the note below)" -f $Name, $st, $Recorded)
+}
+
+function Get-BastionFirewallProfileUndoStatusText {
+    <#
+    .SYNOPSIS
+      The line Undo prints for one firewall profile (VM finding 8): "kept stronger" when the
+      record was weaker than Windows' default and Bastion kept it safe. Pure.
+    #>
+    param($Plan)
+    $vals = ("on: {0}, inbound: {1}, outbound: {2}" -f $Plan.Enabled, $Plan.DefaultInboundAction, $Plan.DefaultOutboundAction)
+    if (@($Plan.Kept).Count -gt 0) { return ("Firewall profile {0} kept stronger than the record ({1}); see the note below" -f $Plan.Name, $vals) }
+    return ("Firewall profile {0} restored ({1})" -f $Plan.Name, $vals)
+}
+
+function Get-BastionLegacyFirewallGroupNoteText {
+    <#
+    .SYNOPSIS
+      The note for a firewall group from an older (16.0 or 16.0.1) undo record (VM finding 8). Pure.
+    #>
+    param([string]$Group, [int]$Enabled, [int]$LeftOff)
+    $what = if ($LeftOff -gt 0) {
+        ("turned on only the {0} rule(s) Windows itself turns on by default and left the other {1} off" -f $Enabled, $LeftOff)
+    } else {
+        ("turned on the {0} rule(s) Windows itself turns on by default (that is every rule in this group)" -f $Enabled)
+    }
+    $where = if ($Group -eq "Network Discovery") {
+        "To change network discovery: Settings > Network and internet > Advanced network settings > Advanced sharing settings."
+    } else {
+        ("To change these rules: press Start, type wf.msc and press Enter, open Inbound Rules and look for the group '{0}'." -f $Group)
+    }
+    return ("Firewall group '{0}': this undo record is from an older Bastion and does not say which of its rules were on, so Bastion {1}. {2}" -f $Group, $what, $where)
+}
+
 function Show-BastionUndoPreview {
     <#
     .SYNOPSIS
@@ -438,7 +500,7 @@ function Show-BastionUndoPreview {
     $svc = @(@($UndoData.DisabledServices) | Where-Object { $_ -and $_.Name })
     if ($svc.Count -gt 0) {
         $any = $true
-        $list = @($svc | Select-Object -First 12 | ForEach-Object { "{0} ({1})" -f [string]$_.Name, [string]$_.Original })
+        $list = @($svc | Select-Object -First 12 | ForEach-Object { Get-BastionUndoServicePreviewLabel -Name ([string]$_.Name) -Recorded ([string]$_.Original) })
         $more = $(if ($svc.Count -gt 12) { (" and {0} more" -f ($svc.Count - 12)) } else { "" })
         Write-Host ("    Services, back to their start type: {0}{1}" -f ($list -join ", "), $more) -ForegroundColor White
     }
@@ -500,7 +562,8 @@ function Invoke-UndoHardening {
         return
     }
     if ($undoState.State -eq "Unreadable") {
-        Write-Host ("  Bastion's undo record could not be read ({0})." -f $undoState.Detail) -ForegroundColor Red
+        Write-Log ("Undo record could not be read ({0}): {1}" -f $script:undoFile, $undoState.Detail) -Level Warning -NoConsole
+        Write-Host "  Bastion's undo record could not be read (the file is damaged or incomplete)." -ForegroundColor Red
         Write-Host ("  File: {0}" -f $script:undoFile) -ForegroundColor DarkGray
         Write-Host "  Nothing was changed. Undo needs that record to know your settings from before Apply." -ForegroundColor Yellow
         Write-Host "  To go back: use Windows System Restore (press Start, type rstrui, press Enter) and pick" -ForegroundColor White
@@ -577,7 +640,7 @@ function Invoke-UndoHardening {
                 Set-Service -Name $name -StartupType $st -ErrorAction Stop
                 $restored++
                 [void]$remaining.DisabledServices.Remove($entry)
-                Write-Status ("Service {0} start type restored to {1}" -f $name, $st) "Applied"
+                Write-Status (Get-BastionServiceUndoStatusText -Name $name -Recorded ([string]$entry.Original) -Plan $svcPlan) "Applied"
                 if ($name -eq "Spooler" -and $st -eq "Automatic") {
                     try { Start-Service -Name Spooler -ErrorAction Stop } catch {
                         Write-Status ("Print Spooler is set to Automatic but did not start now ({0}); it starts after a restart." -f $_.Exception.Message) "Warn"
@@ -675,7 +738,7 @@ function Invoke-UndoHardening {
                     $inbound = @()
                 } elseif ($inbound.Count -gt 0) {
                     $inbound = @($legacyPlan.Enable)
-                    [void]$notes.Add(("Firewall group '{0}': this undo record is from an older Bastion and does not say which of its rules were on, so Bastion turned on only the {1} rule(s) Windows itself turns on by default and left the other {2} off. To change network discovery: Settings > Network and internet > Advanced network settings > Advanced sharing settings." -f $g, $inbound.Count, $legacyPlan.LeftOff))
+                    [void]$notes.Add((Get-BastionLegacyFirewallGroupNoteText -Group ([string]$g) -Enabled $inbound.Count -LeftOff ([int]$legacyPlan.LeftOff)))
                 }
                 foreach ($rule in $inbound) {
                     try {
@@ -716,7 +779,7 @@ function Invoke-UndoHardening {
                 [void]$fwRestored.Add([string]$fwPlan.Name)
                 $restored++
                 [void]$remaining.FirewallProfilePriors.Remove($fp)
-                Write-Status ("Firewall profile {0} restored (on: {1}, inbound: {2}, outbound: {3})" -f $fwPlan.Name, $fwPlan.Enabled, $fwPlan.DefaultInboundAction, $fwPlan.DefaultOutboundAction) "Applied"
+                Write-Status (Get-BastionFirewallProfileUndoStatusText -Plan $fwPlan) "Applied"
                 if (@($fwPlan.Kept).Count -gt 0) {
                     [void]$notes.Add(("Windows Firewall for {0} networks: the record says {1} before Apply. Bastion kept the firewall on and blocking incoming connections, because Bastion never leaves your PC less protected than Windows does by default. If you really need it changed, do it yourself: Windows Security > Firewall and network protection." -f $fwPlan.Name, (@($fwPlan.Kept) -join " and ")))
                 }

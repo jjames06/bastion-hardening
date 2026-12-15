@@ -267,7 +267,7 @@ function Test-BastionSourceIntegrity {
         if ($actual -ne $hash) {
             return [PSCustomObject]@{
                 Ok      = $false
-                Message = "Hash mismatch for $rel (expected $hash, got $actual). Re-download the official release or regenerate MANIFEST if you intentionally edited sources."
+                Message = "Hash mismatch for $rel (expected $hash, got $actual). To fix it, download a fresh copy of the official release and extract it into a new, empty folder."
             }
         }
         $checked++

@@ -1477,7 +1477,8 @@ function Invoke-BastionCveRevertItem {
     param($Item)
     $kind = [string]$Item.Kind
     $data = $Item.Data
-    # Returns $true when the item was reverted, else $false (it then stays in the record).
+    # Returns $true when the item was reverted, "Kept" when a risky prior was kept secure instead
+    # (both are done), else $false (it then stays in the record).
     if ($kind -eq "RegDword") {
         # Never below the Windows default (review 4): Get-BastionCveRestorePlan decides.
         $plan = Get-BastionCveRestorePlan -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $data.Prior
@@ -1485,9 +1486,10 @@ function Invoke-BastionCveRevertItem {
         Restore-BastionRegDword -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $to
         if ($plan.Kept) {
             Write-Status ("Kept secure: {0}" -f $plan.Kept) "Info"
-        } else {
-            Write-Status ("Restored {0}\{1}" -f $data.Path, $data.Name) "Applied"
+            # Done (taken out of the record), but counted as kept secure, not reverted (VM finding 8).
+            return "Kept"
         }
+        Write-Status ("Restored {0}\{1}" -f $data.Path, $data.Name) "Applied"
         return $true
     }
     if ($kind -eq "RegExport") {
@@ -1525,6 +1527,19 @@ function Invoke-BastionCveRevertItem {
     return $false
 }
 
+function Get-BastionCveRevertSummaryText {
+    <#
+    .SYNOPSIS
+      The CVE revert summary line (VM finding 8): a setting kept secure is counted as kept, not
+      as reverted. Pure.
+    #>
+    param([int]$Reverted, [int]$Kept, [string[]]$FailedIds = @())
+    $FailedIds = @($FailedIds | Where-Object { $_ })
+    $keptText = if ($Kept -gt 0) { (", kept secure {0}" -f $Kept) } else { "" }
+    if ($FailedIds.Count -eq 0) { return ("CVE revert finished: reverted {0}{1}, could not revert 0." -f $Reverted, $keptText) }
+    return ("CVE revert finished: reverted {0}{1}, could not revert {2} ({3}). Those stay recorded: run this again after fixing the cause shown above, or use System Restore." -f $Reverted, $keptText, $FailedIds.Count, ($FailedIds -join ", "))
+}
+
 function Invoke-BastionCveRevertAll {
     $fileState = Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)
     if ($fileState.State -in @("Unreadable", "Untrusted")) {
@@ -1556,23 +1571,23 @@ function Invoke-BastionCveRevertAll {
     Write-Host ("    Reverting {0} recorded item(s) from {1}" -f @($u.Items).Count, $u.Timestamp) -ForegroundColor Yellow
     $failed = [System.Collections.Generic.List[object]]::new()
     $done = 0
+    $keptSecure = 0
     foreach ($item in @($u.Items)) {
         if ($null -eq $item) { continue }
-        $ok = $false
+        $r = $false
         try {
-            $ok = [bool](Invoke-BastionCveRevertItem -Item $item)
+            $r = Invoke-BastionCveRevertItem -Item $item
         } catch {
             Write-Status ("Revert {0} failed: {1}" -f $item.Id, $_.Exception.Message) "Failed"
         }
-        if ($ok) { $done++ } else { [void]$failed.Add($item) }
+        if ($r -is [string] -and $r -eq "Kept") { $keptSecure++ }
+        elseif ([bool]$r) { $done++ }
+        else { [void]$failed.Add($item) }
     }
     # Retire the record so a later batch records fresh priors; keep only what did not revert.
     [void](Complete-BastionCveUndoRecord -RemainingItems @($failed))
-    if ($failed.Count -eq 0) {
-        Write-Status ("CVE revert finished: reverted {0}, could not revert 0." -f $done) "Applied"
-    } else {
-        Write-Status ("CVE revert finished: reverted {0}, could not revert {1} ({2}). Those stay recorded: run this again after fixing the cause shown above, or use System Restore." -f $done, $failed.Count, ((@($failed) | ForEach-Object { [string]$_.Id }) -join ", ")) "Warn"
-    }
+    $summary = Get-BastionCveRevertSummaryText -Reverted $done -Kept $keptSecure -FailedIds @(@($failed) | ForEach-Object { [string]$_.Id })
+    if ($failed.Count -eq 0) { Write-Status $summary "Applied" } else { Write-Status $summary "Warn" }
 }
 
 # -----------------------------------------------------------------------------

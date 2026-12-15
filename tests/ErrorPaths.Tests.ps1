@@ -91,6 +91,7 @@ Describe "Apply with an undo file that cannot be read" {
         Remove-TestUndoFiles
         $script:Shown.Clear()
         $script:ApplyFailures = [System.Collections.Generic.List[string]]::new()
+        $script:BastionUndoSaveProblemShown = $false
     }
 
     It "moves the unreadable file aside, writes this Apply's record, and says what to do" {
@@ -133,7 +134,7 @@ Describe "Apply with an undo file that cannot be read" {
         Test-Path -LiteralPath $script:undoFile | Should -BeFalse
         $text = Get-ShownText
         $text | Should -Match "could not save the undo record"
-        $text | Should -Match "Access is denied \(test\)"
+        $text | Should -Not -Match "Access is denied \(test\)" -Because "raw Windows text goes to the log only (VM finding 4)"
         $text | Should -Match "System Restore"
         @($script:ApplyFailures).Count | Should -Be 1
     }
