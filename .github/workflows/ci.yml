@@ -6,8 +6,9 @@
 #         (git archive); smoke load on Windows PowerShell 5.1 and PowerShell 7; the real
 #         release packer (staged integrity + smoke load + forward-slash zip entries).
 #         Pester on 5.1 and 7; known bad patches (each deliberate bug must make the suite fail).
-# Safety: Smoke load only dot-sources modules and probes commands. Nothing in this workflow
-#         runs Apply, Dry Run or any hardening step. GitHub-hosted runners are disposable.
+# Safety: Smoke load only dot-sources modules and probes commands. The System tests (pester and
+#         mutation jobs) do run Apply, Dry Run, Undo and Recovery, but only with every system
+#         command mocked, and only on GitHub-hosted runners, which are disposable.
 # Map: docs/CODEMAP.md - read that file first for the run/load graph.
 name: CI
 
@@ -156,7 +157,7 @@ jobs:
     # the suite does not notice fails this job and is named in the log and the job summary.
     name: Known bad patches (${{ matrix.shell }})
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

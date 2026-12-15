@@ -55,6 +55,25 @@ BeforeAll {
         foreach ($t in $script:FakeRegTracked) { if ($t -eq $k -or $t.StartsWith($k + '\')) { return $true } }
         return $false
     }
+    # Any registry path. The value write mocks take all of them, so a write to a value the table
+    # does not follow is recorded as a problem (and refused), not lost in the fake.
+    function Test-FakeRegPath($Bound) {
+        $p = Get-FakeRegCallPath $Bound
+        return [bool]($p -and $p -match '^(?i)(HKLM:|HKCU:|HKCR:|HKU:|Registry::)')
+    }
+    function Add-FakeProblem([string]$Text) {
+        if (-not $script:FakeProblems.Contains($Text)) { [void]$script:FakeProblems.Add($Text) }
+    }
+    # Value writes: only the values in the table. Anything else is a problem the test reports.
+    function Assert-FakeRegValueTracked($Bound, [string]$Verb) {
+        $raw = Get-FakeRegCallPath $Bound
+        $name = [string]@($Bound['Name'])[0]
+        $vk = "$(ConvertTo-FakeRegKey $raw)|$($name.ToLowerInvariant())"
+        if (-not (Test-FakeRegCall $Bound) -or -not $script:FakeRegTrackedValues.Contains($vk)) {
+            Add-FakeProblem ("{0} the registry value {1}\{2}, which the round-trip table does not follow (add a row for it)" -f $Verb, $raw, $name)
+            throw ("Round-trip fake: {0} {1}\{2} is not in the table." -f $Verb, $raw, $name)
+        }
+    }
     function Test-FakeRegKeyExists([string]$Key) {
         if ($script:FakeRegKeys.Contains($Key)) { return $true }
         foreach ($k in $script:FakeRegKeys) { if ($k.StartsWith($Key + '\')) { return $true } }
@@ -94,11 +113,16 @@ BeforeAll {
         $script:FakeReg = @{}
         $script:FakeRegKeys = [System.Collections.Generic.HashSet[string]]::new()
         $script:FakeRegTracked = [System.Collections.Generic.List[string]]::new()
+        $script:FakeRegTrackedValues = [System.Collections.Generic.HashSet[string]]::new()
+        $script:FakeProblems = [System.Collections.Generic.List[string]]::new()
+        $script:FakeKnownServices = @($b.Services.Keys)
+        $script:FakeKnownGroups = @(@($b.Rules.Values | ForEach-Object { $_.Group }) + @($script:RoundTripHeldGroups) | Sort-Object -Unique)
         $missing = @($b.MissingKeys | ForEach-Object { ConvertTo-FakeRegKey $_ })
         foreach ($rk in @($b.Registry.Keys)) {
             $key, $name = $rk -split '\|', 2
             $nk = ConvertTo-FakeRegKey $key
             if (-not $script:FakeRegTracked.Contains($nk)) { [void]$script:FakeRegTracked.Add($nk) }
+            [void]$script:FakeRegTrackedValues.Add("$nk|$($name.ToLowerInvariant())")
             if ($missing -notcontains $nk) { Add-FakeRegKey $nk }
             if ($b.Registry[$rk].Value -ne "(absent)") { $script:FakeReg["$nk|$($name.ToLowerInvariant())"] = [string]$b.Registry[$rk].Value }
         }
@@ -244,6 +268,9 @@ BeforeAll {
     # Nothing outside the fakes: every safety-net command except the recorders, and the registry
     # recorders only on the registry values this table follows.
     function Assert-RoundTripNoOtherChange {
+        if ($script:FakeProblems.Count -gt 0) {
+            throw ("Bastion touched settings the round-trip table does not model:`n  - {0}" -f ($script:FakeProblems -join "`n  - "))
+        }
         Assert-BastionNoSystemChange -Except $script:RoundTripRecorders
         foreach ($c in @("New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty")) {
             Should -Invoke $c -Times 0 -Exactly -Scope It -ParameterFilter { -not (Test-FakeRegCall $PesterBoundParameters) } -Because "$c may only change the registry values this table follows"
@@ -278,11 +305,19 @@ BeforeAll {
 
         Mock Get-Service {
             $n = [string]@($Name)[0]
+            if ($script:FakeKnownServices -notcontains $n) {
+                Add-FakeProblem ("looked up the service '{0}', which the round-trip table does not model (add it to the fake PC)" -f $n)
+                throw "Round-trip fake: service '$n' is not in the table."
+            }
             if (-not $script:FakeServices.ContainsKey($n)) { throw "Cannot find any service with service name '$n'." }
             [PSCustomObject]@{ Name = $n; Status = $script:FakeServices[$n].Status; StartType = $script:FakeServices[$n].StartType }
         }
         Mock Set-Service {
             $n = [string]@($Name)[0]
+            if ($script:FakeKnownServices -notcontains $n) {
+                Add-FakeProblem ("changed the service '{0}', which the round-trip table does not model" -f $n)
+                throw "Round-trip fake: service '$n' is not in the table."
+            }
             if (-not $script:FakeServices.ContainsKey($n)) { throw "Cannot find any service with service name '$n'." }
             if ($PesterBoundParameters.ContainsKey("StartupType")) { $script:FakeServices[$n].StartType = [string]$StartupType }
         }
@@ -291,6 +326,10 @@ BeforeAll {
 
         Mock Get-NetFirewallRule {
             $g = [string]@($DisplayGroup)[0]
+            if ($script:FakeKnownGroups -notcontains $g) {
+                Add-FakeProblem ("looked up the firewall group '{0}', which the round-trip table does not model (add its rules to the fake PC)" -f $g)
+                throw "Round-trip fake: firewall group '$g' is not in the table."
+            }
             @($script:FakeRules | Where-Object { $_.DisplayGroup -eq $g })
         }
         Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } } }
@@ -395,14 +434,15 @@ BeforeAll {
             Add-FakeRegKey (ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters))
             [PSCustomObject]@{ PSPath = (Get-FakeRegCallPath $PesterBoundParameters) }
         } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
-        Mock New-ItemProperty { Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
-        Mock Set-ItemProperty { Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
+        Mock New-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "Wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
+        Mock Set-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "Wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
         Mock Remove-ItemProperty {
+            Assert-FakeRegValueTracked $PesterBoundParameters "Removed"
             $k = ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters)
             $vk = "$k|$(([string]@($Name)[0]).ToLowerInvariant())"
             if (-not $script:FakeReg.ContainsKey($vk)) { throw "Property $Name does not exist at path $(Get-FakeRegCallPath $PesterBoundParameters)." }
             [void]$script:FakeReg.Remove($vk)
-        } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
+        } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
 
         Mock Get-ScheduledTask {
             $full = ("{0}\{1}" -f ([string]$TaskPath).TrimEnd('\'), [string]$TaskName)
@@ -608,6 +648,43 @@ Describe "The round-trip table covers every setting Bastion changes" {
             $cveNames | Should -Contain $name -Because "CVE fix value $name is written by Invoke-BastionCveRegFix"
         }
         @($cveNames).Count | Should -Be $calls.Count -Because "one row group per registry value a CVE fix writes"
+    }
+
+    It "every CVE catalog entry has rows or is listed as not covered, with a reason" {
+        $covered = @($script:Rows | Where-Object { $_.Kind -eq "Cve" } | ForEach-Object { [string]$_.CveId } | Sort-Object -Unique)
+        foreach ($c in @(Get-BastionCveCatalog)) {
+            $id = [string]$c.Id
+            (($covered -contains $id) -or $script:RoundTripCveNotCovered.Contains($id)) | Should -BeTrue -Because "CVE catalog entry $id needs round-trip rows, or a reason in `$script:RoundTripCveNotCovered"
+            (($covered -contains $id) -and $script:RoundTripCveNotCovered.Contains($id)) | Should -BeFalse -Because "$id cannot be both covered and not covered"
+        }
+        foreach ($k in @($script:RoundTripCveNotCovered.Keys)) {
+            @(Get-BastionCveCatalog | ForEach-Object { [string]$_.Id }) | Should -Contain $k -Because "the not-covered list names only real catalog entries"
+            [string]::IsNullOrWhiteSpace([string]$script:RoundTripCveNotCovered[$k]) | Should -BeFalse
+        }
+    }
+
+    It "the CVE fixes write registry values only through the recorded helpers (found in the source)" {
+        # Registry writes in Bastion.Cve.ps1 may only sit in Set-BastionRegDword and Restore-BastionRegDword
+        # (the values the rows follow), and Set-BastionRegDword may only be called by Invoke-BastionCveRegFix.
+        # The one other change, the Follina ms-msdt removal, is listed as not covered.
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:BastionSrcDir "Bastion.Cve.ps1"), [ref]$null, [ref]$null)
+        $writers = @("New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "New-Item", "Set-Item", "Remove-Item", "Rename-ItemProperty", "Copy-ItemProperty", "Clear-ItemProperty")
+        $allowed = @("Set-BastionRegDword", "Restore-BastionRegDword")
+        $found = [System.Collections.Generic.List[string]]::new()
+        foreach ($c in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))) {
+            $name = $c.GetCommandName()
+            $fn = $c.Parent
+            while ($fn -and -not ($fn -is [System.Management.Automation.Language.FunctionDefinitionAst])) { $fn = $fn.Parent }
+            $fname = if ($fn) { $fn.Name } else { "(top level)" }
+            if ($name -eq "Set-BastionRegDword" -and $fname -ne "Invoke-BastionCveRegFix") { [void]$found.Add("line $($c.Extent.StartLineNumber): Set-BastionRegDword called from $fname") }
+            if ($writers -notcontains $name -or $allowed -contains $fname) { continue }
+            $text = $c.Extent.Text
+            # Known and accounted for: the Follina key removal (not covered) and temporary files in the data folder.
+            if ($fname -eq "Invoke-BastionCveRemediate" -and $text -match '-LiteralPath \$key -Recurse') { continue }
+            if ($fname -eq "Invoke-BastionCveRevertItem" -and $text -match '-LiteralPath \$copy ') { continue }
+            [void]$found.Add("line $($c.Extent.StartLineNumber): $name in $fname")
+        }
+        @($found) | Should -BeNullOrEmpty -Because "a CVE fix that changes Windows another way needs round-trip rows or a not-covered reason"
     }
 
     It "every row names its setting in plain words and says why" {

@@ -112,6 +112,20 @@ function Get-BastionRoundTripBase {
 
 # Firewall groups Undo keeps off whatever the record says (the owner rule), written out here
 # independently of $script:BastionUndoHeldFirewallGroups so a change there is caught.
+# CVE catalog entries the CVE round-trip rows do not cover, and why. Every other entry must have
+# rows; the inventory test fails when a new catalog entry is in neither place.
+$script:RoundTripCveNotCovered = [ordered]@{
+    "WIN-SEP2026"       = "Windows Update guidance only; it changes no setting"
+    "OFFICE-SEP2026"    = "Office update guidance only; it changes no setting"
+    "VLC-2026"          = "program update guidance only; it changes no setting"
+    "DEFENDER-UNDEFEND" = "Defender platform update check; the Defender section is not modelled in the fake PC"
+    "DEFENDER-REDSUN"   = "Defender engine update check; the Defender section is not modelled in the fake PC"
+    "BIGDISKBUSTER"     = "Defender update and disk space check; the Defender section is not modelled in the fake PC"
+    "SMBV1"             = "turns off the SMBv1 feature, not a registry value; Apply's SMBv1 section has its own rows, the CVE revert does not reverse it"
+    "FIREWALL-LAN"      = "locks firewall groups through the Recovery helpers, not the registry; the firewall rows and the Recovery network tests cover those helpers"
+    "FOLLINA"           = "exports and removes the ms-msdt key under HKEY_CLASSES_ROOT with reg.exe; not modelled in the fake PC (manual test on a spare PC or virtual machine)"
+}
+
 $script:RoundTripHeldGroups = @(
     "Remote Desktop", "Remote Desktop (WebSocket)", "Windows Remote Management",
     "Windows Remote Management (Compatibility)", "Remote Assistance",

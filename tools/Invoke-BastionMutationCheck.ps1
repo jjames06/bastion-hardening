@@ -13,7 +13,10 @@
 #             that does not parse, is reported as broken (exit 1), never as caught. System-tagged
 #             tests run only where tests/Invoke-BastionTests.ps1 allows them (a GitHub-hosted runner
 #             or BASTION_TESTS_ALLOW_SYSTEM=1); a patch only those tests can catch is reported as
-#             "not checked here" elsewhere. This script never sets that variable.
+#             "not checked here" elsewhere, and is a failure on CI. This script never sets that
+#             variable. The whole suite must pass on the unchanged copy first. A run that does not
+#             finish, or where no test fails but a test file cannot load, is "broken", never
+#             "caught". A patch caught only outside its own Tests files gets a warning.
 # Map: docs/TESTING.md ("Known bad patches").
 <#
 .SYNOPSIS
@@ -57,7 +60,7 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 # The child that runs Pester and writes what failed as JSON.
 $childScript = Join-Path $workRoot "run-pester.ps1"
 [System.IO.File]::WriteAllText($childScript, @'
-param([string]$Root, [string]$Out, [string]$Files, [string]$ExcludeSystem)
+param([string]$Root, [string]$Out, [string]$Files, [string]$ExcludeSystem, [string]$FullName)
 $ErrorActionPreference = "Stop"
 Import-Module Pester -MinimumVersion 5.5.0
 $cfg = New-PesterConfiguration
@@ -68,10 +71,18 @@ $cfg.Run.PassThru = $true
 $cfg.Run.SkipRemainingOnFailure = "Run"
 $cfg.Output.Verbosity = "None"
 if ($ExcludeSystem -eq "1") { $cfg.Filter.ExcludeTag = @("System") }
+if ($FullName) { $cfg.Filter.FullName = @($FullName -split ";" | Where-Object { $_ }) }
 $r = Invoke-Pester -Configuration $cfg
 $failed = @($r.Failed | ForEach-Object { $_.ExpandedPath })
-$failed += @($r.FailedContainers | ForEach-Object { "container: " + [string]$_.Item })
-$o = [ordered]@{ Passed = $r.PassedCount; Failed = $r.FailedCount + $r.FailedContainersCount; Skipped = $r.SkippedCount; NotRun = $r.NotRunCount; FailedNames = @($failed | Select-Object -First 5) }
+$files = @($r.Failed | ForEach-Object {
+    $f = ""
+    try { $f = [string]$_.Block.BlockContainer.Item } catch { $f = "" }
+    if (-not $f) { try { $f = [string]$_.ScriptBlock.File } catch { $f = "" } }
+    if ($f) { Split-Path -Leaf $f }
+} | Sort-Object -Unique)
+$containers = @($r.FailedContainers | ForEach-Object { [string]$_.Item })
+$o = [ordered]@{ Passed = $r.PassedCount; Failed = $r.FailedCount; FailedContainers = $containers.Count; Skipped = $r.SkippedCount; NotRun = $r.NotRunCount
+    FailedNames = @($failed | Select-Object -First 5); FailedFiles = @($files); ContainerNames = @($containers | Select-Object -First 5) }
 [System.IO.File]::WriteAllText($Out, ($o | ConvertTo-Json -Depth 4))
 '@, $utf8)
 
@@ -85,11 +96,12 @@ function New-BastionRepoCopy([string]$Name) {
     return $dst
 }
 
-function Invoke-BastionChildPester([string]$Root, [string[]]$Files, [string]$Tag) {
+# Returns the child's result, or $null when the run did not finish (a crash is never "caught").
+function Invoke-BastionChildPester([string]$Root, [string[]]$Files, [string]$Tag, [string[]]$FullName = @()) {
     $out = Join-Path $workRoot ("result-{0}.json" -f $Tag)
     $ex = if ($allowSystem) { "0" } else { "1" }
-    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files (@($Files) -join ";") -ExcludeSystem $ex | Out-Null
-    if (-not (Test-Path -LiteralPath $out)) { return [PSCustomObject]@{ Passed = 0; Failed = 1; FailedNames = @("the test run did not finish (exit $LASTEXITCODE)") } }
+    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files (@($Files) -join ";") -ExcludeSystem $ex -FullName (@($FullName) -join ";") | Out-Null
+    if (-not (Test-Path -LiteralPath $out)) { $script:LastChildExit = $LASTEXITCODE; return $null }
     return (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json)
 }
 
@@ -118,38 +130,60 @@ $results = [System.Collections.Generic.List[object]]::new()
 $started = Get-Date
 Write-Host ("Known bad patches: {0} on PowerShell {1}; System tests {2}; administrator {3}" -f $patches.Count, $PSVersionTable.PSVersion, $(if ($allowSystem) { "on" } else { "off (CI only)" }), $isAdmin)
 try {
-    # The unchanged copy must pass the same tests, or a "caught" patch would prove nothing.
-    $baseFiles = @($patches | ForEach-Object { @($_.Tests) } | Sort-Object -Unique)
+    # The whole suite must pass on the unchanged copy, or a "caught" patch would prove nothing.
     $baseCopy = New-BastionRepoCopy "baseline"
-    $base = Invoke-BastionChildPester -Root $baseCopy -Files $baseFiles -Tag "baseline"
-    if ([int]$base.Failed -gt 0) {
-        Write-Host ("The unchanged copy already fails ({0}), so no patch can be judged. Fix the suite first." -f (@($base.FailedNames) -join "; ")) -ForegroundColor Red
+    $base = Invoke-BastionChildPester -Root $baseCopy -Files @() -Tag "baseline"
+    if ($null -eq $base) {
+        Write-Host ("The test run on the unchanged copy did not finish (exit {0}), so no patch can be judged." -f $script:LastChildExit) -ForegroundColor Red
         exit 1
     }
-    Write-Host ("Unchanged copy passes: {0} tests in {1} file(s)." -f $base.Passed, $baseFiles.Count)
+    if ([int]$base.Failed -gt 0 -or [int]$base.FailedContainers -gt 0) {
+        Write-Host ("The unchanged copy already fails ({0}), so no patch can be judged. Fix the suite first." -f (@($base.FailedNames) + @($base.ContainerNames) -join "; ")) -ForegroundColor Red
+        exit 1
+    }
+    Write-Host ("Unchanged copy passes the whole suite: {0} tests." -f $base.Passed)
     Remove-Item -LiteralPath $baseCopy -Recurse -Force
 
     foreach ($p in $patches) {
         $t0 = Get-Date
         $copy = New-BastionRepoCopy $p.Id
-        $row = [ordered]@{ Id = $p.Id; What = $p.What; Result = ""; CaughtBy = ""; Seconds = 0 }
+        $row = [ordered]@{ Id = $p.Id; What = $p.What; Result = ""; CaughtBy = ""; Note = ""; Seconds = 0 }
         $problem = Set-BastionPatch -Root $copy -Patch $p
         if ($problem) {
             $row.Result = "Broken"; $row.CaughtBy = $problem
         } elseif (($p.NeedsSystem -and -not $allowSystem) -or ($p.NeedsAdmin -and -not $isAdmin)) {
             $row.Result = "NotCheckedHere"; $row.CaughtBy = $(if ($p.NeedsSystem) { "needs the System tests (CI only)" } else { "needs an administrator PowerShell" })
         } else {
+            # Narrowest first (the patch's own tests, by name when it gives names), then wider.
+            $runs = [System.Collections.Generic.List[object]]::new()
+            if (-not $FullSuite) {
+                if (@($p.FullName).Count -gt 0) { [void]$runs.Add(@{ Files = @($p.Tests); Names = @($p.FullName); Tag = "named" }) }
+                [void]$runs.Add(@{ Files = @($p.Tests); Names = @(); Tag = "own" })
+            }
+            [void]$runs.Add(@{ Files = @(); Names = @(); Tag = "all" })
             $r = $null
-            if (-not $FullSuite) { $r = Invoke-BastionChildPester -Root $copy -Files @($p.Tests) -Tag "$($p.Id)-own" }
-            if ($FullSuite -or [int]$r.Failed -eq 0) { $r = Invoke-BastionChildPester -Root $copy -Files @() -Tag "$($p.Id)-all" }
-            if ([int]$r.Failed -gt 0) { $row.Result = "Caught"; $row.CaughtBy = (@($r.FailedNames) | Select-Object -First 1) }
-            else { $row.Result = "Survived"; $row.CaughtBy = ("the whole suite passed ({0} tests) with this bug in place" -f $r.Passed) }
+            foreach ($run in $runs) {
+                $r = Invoke-BastionChildPester -Root $copy -Files $run.Files -Tag "$($p.Id)-$($run.Tag)" -FullName $run.Names
+                if ($null -eq $r -or [int]$r.Failed -gt 0 -or [int]$r.FailedContainers -gt 0) { break }
+            }
+            if ($null -eq $r) {
+                $row.Result = "Broken"; $row.CaughtBy = ("the test run did not finish (exit {0}); a crash proves nothing about the tests" -f $script:LastChildExit)
+            } elseif ([int]$r.Failed -gt 0) {
+                $row.Result = "Caught"; $row.CaughtBy = (@($r.FailedNames) | Select-Object -First 1)
+                $outside = @(@($r.FailedFiles) | Where-Object { $_ -and @($p.Tests) -notcontains $_ })
+                if ($outside.Count -gt 0 -and @(@($r.FailedFiles) | Where-Object { @($p.Tests) -contains $_ }).Count -eq 0) {
+                    $row.Note = ("caught only by {0}, not by the patch's own test files ({1}); update Tests in the patch list" -f ($outside -join ", "), (@($p.Tests) -join ", "))
+                }
+            } elseif ([int]$r.FailedContainers -gt 0) {
+                $row.Result = "Broken"; $row.CaughtBy = ("no test failed, but a test file could not run ({0}); that proves nothing about the tests" -f (@($r.ContainerNames) -join ", "))
+            } else { $row.Result = "Survived"; $row.CaughtBy = ("the whole suite passed ({0} tests) with this bug in place" -f $r.Passed) }
         }
         Remove-Item -LiteralPath $copy -Recurse -Force
         $row.Seconds = [int]((Get-Date) - $t0).TotalSeconds
         $colour = switch ($row.Result) { "Caught" { "Green" } "NotCheckedHere" { "Yellow" } default { "Red" } }
         Write-Host ("  {0,-15} {1}: {2}" -f $row.Result, $p.Id, $p.What) -ForegroundColor $colour
         Write-Host ("                  {0} ({1} s)" -f $row.CaughtBy, $row.Seconds) -ForegroundColor DarkGray
+        if ($row.Note) { Write-Host ("                  WARNING: {0}" -f $row.Note) -ForegroundColor Yellow }
         [void]$results.Add([PSCustomObject]$row)
     }
 } finally {
@@ -165,11 +199,14 @@ Write-Host ""
 Write-Host $summary
 if ($ResultPath) { [System.IO.File]::WriteAllText($ResultPath, (@{ Summary = $summary; Patches = @($results) } | ConvertTo-Json -Depth 4), $utf8) }
 if ($env:GITHUB_STEP_SUMMARY) {
-    $md = @("### Known bad patches (PowerShell $($PSVersionTable.PSVersion))", "", $summary, "", "| Result | Patch | Caught by |", "|---|---|---|")
-    foreach ($r in $results) { $md += ("| {0} | {1}: {2} | {3} |" -f $r.Result, $r.Id, $r.What, (([string]$r.CaughtBy) -replace '\|', '/')) }
+    $md = @("### Known bad patches (PowerShell $($PSVersionTable.PSVersion))", "", $summary, "", "| Result | Patch | Caught by | Seconds |", "|---|---|---|---|")
+    foreach ($r in $results) { $md += ("| {0} | {1}: {2} | {3} | {4} |" -f $r.Result, $r.Id, $r.What, ((("{0} {1}" -f $r.CaughtBy, $r.Note).Trim()) -replace '\|', '/'), $r.Seconds) }
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value ($md -join "`n") -Encoding UTF8
 }
 foreach ($s in $survived) { Write-Host ("SURVIVED: {0} ({1}). The tests did not notice this bug; add a test that fails with it." -f $s.Id, $s.What) -ForegroundColor Red }
 foreach ($b in $broken) { Write-Host ("BROKEN PATCH: {0}: {1}" -f $b.Id, $b.CaughtBy) -ForegroundColor Red }
-if ($survived.Count -gt 0 -or $broken.Count -gt 0) { exit 1 }
+# On CI every patch must really be checked: a skipped one would hide a missing System test run.
+$ciSkip = ($env:GITHUB_ACTIONS -eq "true") -and $skipped -gt 0
+if ($ciSkip) { Write-Host ("{0} patch(es) were not checked on CI. CI must run the System tests for every patch." -f $skipped) -ForegroundColor Red }
+if ($survived.Count -gt 0 -or $broken.Count -gt 0 -or $ciSkip) { exit 1 }
 exit 0
