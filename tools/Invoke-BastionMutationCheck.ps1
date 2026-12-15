@@ -62,6 +62,9 @@ $childScript = Join-Path $workRoot "run-pester.ps1"
 [System.IO.File]::WriteAllText($childScript, @'
 param([string]$Root, [string]$Out, [string]$Files, [string]$ExcludeSystem, [string]$FullName)
 $ErrorActionPreference = "Stop"
+# "none" stands for no value: Windows PowerShell 5.1 drops empty arguments passed to -File.
+if ($Files -eq "none") { $Files = "" }
+if ($FullName -eq "none") { $FullName = "" }
 Import-Module Pester -MinimumVersion 5.5.0
 $cfg = New-PesterConfiguration
 $paths = @($Files -split ";" | Where-Object { $_ } | ForEach-Object { Join-Path (Join-Path $Root "tests") $_ })
@@ -100,7 +103,11 @@ function New-BastionRepoCopy([string]$Name) {
 function Invoke-BastionChildPester([string]$Root, [string[]]$Files, [string]$Tag, [string[]]$FullName = @()) {
     $out = Join-Path $workRoot ("result-{0}.json" -f $Tag)
     $ex = if ($allowSystem) { "0" } else { "1" }
-    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files (@($Files) -join ";") -ExcludeSystem $ex -FullName (@($FullName) -join ";") | Out-Null
+    $fileArg = (@($Files) | Where-Object { $_ }) -join ";"
+    $nameArg = (@($FullName) | Where-Object { $_ }) -join ";"
+    if (-not $fileArg) { $fileArg = "none" }
+    if (-not $nameArg) { $nameArg = "none" }
+    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files $fileArg -ExcludeSystem $ex -FullName $nameArg | Out-Null
     if (-not (Test-Path -LiteralPath $out)) { $script:LastChildExit = $LASTEXITCODE; return $null }
     return (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json)
 }
