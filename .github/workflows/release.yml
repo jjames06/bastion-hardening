@@ -54,7 +54,8 @@ jobs:
           # Review 4 (L1): exactly v<major>.<minor>.<patch> in ASCII digits ([0-9] only; the regex
           # digit class also matches other scripts' digits), equal to ScriptVersion byte for byte.
           # No -rc suffix.
-          $version = & ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]$env:TAG) -ScriptVersion ([string]$code)
+          # PR #123 review (low 6): also refuse while CHANGELOG.md still has "## Unreleased".
+          $version = & ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]$env:TAG) -ScriptVersion ([string]$code) -ChangelogPath CHANGELOG.md
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Tag $($env:TAG) matches ScriptVersion $code"
 

@@ -122,7 +122,7 @@ Describe "Release workflow never publishes (review 3, item 8)" {
     }
 
     It "checks the tag against ScriptVersion, runs the full suite and lint before building" {
-        $script:Rel | Should -Match ([regex]::Escape("& ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]`$env:TAG) -ScriptVersion ([string]`$code)"))
+        $script:Rel | Should -Match ([regex]::Escape("& ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]`$env:TAG) -ScriptVersion ([string]`$code) -ChangelogPath CHANGELOG.md"))
         $script:Rel | Should -Match "Invoke-BastionTests.ps1"
         $script:Rel | Should -Match "needs: \[version, test, lint\]"
         $script:Rel | Should -Match "SHA256SUMS.txt"
@@ -171,6 +171,24 @@ Describe "Release tag guard (review 4, L1): tools/Test-BastionReleaseTag.ps1" {
     It "refuses a tag that differs from ScriptVersion, compared byte for byte" {
         { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
         { & $script:Guard -Tag "v16.00.2" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
+    }
+
+    It "refuses to release while CHANGELOG.md still has an Unreleased section" {
+        $p = Join-Path $TestDrive "CHANGELOG-unreleased.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value @("# Changelog", "", "## Unreleased (ships with the next version)", "", "## 16.0.2 - 2026-12-14")
+        { & $script:Guard -Tag "v16.0.2" -ScriptVersion "16.0.2" -ChangelogPath $p } | Should -Throw "*still has an '## Unreleased' section*"
+    }
+
+    It "refuses to release when the first CHANGELOG entry is not this version" {
+        $p = Join-Path $TestDrive "CHANGELOG-old.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value @("# Changelog", "", "## 16.0.2 - 2026-12-14")
+        { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p } | Should -Throw "*The first entry in CHANGELOG.md*"
+    }
+
+    It "accepts a CHANGELOG whose first entry is this version and has no Unreleased section" {
+        $p = Join-Path $TestDrive "CHANGELOG-ready.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value @("# Changelog", "", "## 16.0.3 - 2026-12-20", "", "## 16.0.2 - 2026-12-14")
+        & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p | Should -BeExactly "16.0.3"
     }
 
     It "refuses a ScriptVersion that is not a plain version" {

@@ -39,7 +39,7 @@ Main menu **9 Recovery / fix** opens a set of **modular hubs**. When you know wh
 
 ## If websites stop loading after Undo
 
-**What Undo does with encrypted DNS.** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off. Undo does not add encrypted DNS when your DNS was automatic (from your router) or used a server Bastion does not know.
+**What Undo does with encrypted DNS (Windows 11).** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off, unless you had set encrypted DNS with fallback on yourself before Apply; then your own setting comes back. Undo does not add encrypted DNS when your DNS was automatic (from your router) or used a server Bastion does not know.
 
 **Why we keep it on.** Every time you open a website, your PC first looks up the site's name. Encrypted DNS stops other people on the same network from reading those lookups or changing the answers to send you to a fake site. With fallback off, Windows never quietly sends them unencrypted instead.
 
@@ -55,11 +55,11 @@ Main menu **9 Recovery / fix** opens a set of **modular hubs**. When you know wh
 
 **Option 2: turn encrypted DNS off.** Follow steps 1 to 3 above, then set each **DNS over HTTPS** setting to **Off** and select **Save**. Your lookups are then sent unencrypted on every network this setting applies to.
 
-**Option 3: use your network's own DNS.** In Bastion, choose **Recovery** (main menu **9**) > **3** Network > **3** (DNS to automatic). This replaces the DNS servers you had set with the ones your network hands out, and removes the encrypted DNS settings Bastion added.
+**Option 3: use your network's own DNS.** In Bastion, choose **Recovery** (main menu **9**) > **3** Network > **3** (DNS to automatic). This replaces the DNS servers you had set with the ones your network hands out, and removes the encrypted DNS settings Bastion added to this network connection. Windows' own list of encrypted DNS servers keeps the entries Bastion added (for example Cloudflare's); Windows uses one only if your network hands out that same server.
 
 When you are back on a network you trust (for example at home), you can set it back the same way: in Settings choose **On (automatic template)** and turn **Fallback to plaintext** off, or apply DNS again from Bastion's DNS menu (main menu **D**, then **A**). A VPN may set its own DNS while it is connected.
 
-Windows 10 has no **DNS over HTTPS** setting in Settings. If websites stop loading after Undo on Windows 10, use Option 3.
+**On Windows 10** this is not the cause: Windows 10 does not use encrypted DNS for your network connections, and it has no **DNS over HTTPS** setting in Settings. If websites stop loading after Undo on Windows 10, something else is blocking name lookups; start with the [Symptom to action](#symptom-to-action) table above (for example "Name resolution wrong after Bastion DNS").
 
 ## Honesty rules
 

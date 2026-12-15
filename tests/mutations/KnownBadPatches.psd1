@@ -252,5 +252,31 @@
             Tests = @("System.UndoEncryptedDns.Tests.ps1")
             NeedsSystem = $true
         }
+        @{
+            Id = "undo-doh-netsh-add-fallback-allowed"
+            What = "When netsh cannot update an entry, Undo adds it with falling back to plain DNS allowed"
+            File = "src/Bastion.Dns.ps1"
+            Find = '$null = & netsh.exe dns add encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=no'
+            Replace = '$null = & netsh.exe dns add encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=yes'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "doh-windows-list-ignored"
+            What = "Bastion no longer uses Windows' own list of encrypted DNS servers for a server it does not know itself"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($row -and $row.DohTemplate) { return [string]$row.DohTemplate }'
+            Replace = 'if ($false) { return [string]$row.DohTemplate }'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "release-allows-unreleased-changelog"
+            What = "The release check no longer refuses a CHANGELOG that still has an Unreleased section"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "    if (@(`$lines | Where-Object { `$_ -imatch '^##\s+Unreleased' }).Count -gt 0) {"
+            Replace = '    if ($false) {'
+            Tests = @("Version.Tests.ps1")
+        }
     )
 }
