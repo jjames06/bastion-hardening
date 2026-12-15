@@ -207,5 +207,50 @@
             Replace = '        return [Convert]::ToBase64String($bytes)'
             Tests = @("Config.Tests.ps1")
         }
+        @{
+            Id = "undo-doh-fallback-allowed-dnsclient"
+            What = "Undo registers a known encrypted DNS server with falling back to plain DNS allowed (DnsClient list)"
+            File = "src/Bastion.Dns.ps1"
+            Find = '-AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop'
+            Replace = '-AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-fallback-allowed-netsh"
+            What = "Undo tells netsh to allow falling back to plain DNS for a known encrypted DNS server"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'dns set encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=no'
+            Replace = 'dns set encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=yes'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-flags-with-fallback"
+            What = "The adapter's encrypted DNS key is written with the plain DNS fallback bit (21 instead of 17)"
+            File = "src/Bastion.Init.ps1"
+            Find = '$script:BastionDnsDohInterfaceFlags = 17'
+            Replace = '$script:BastionDnsDohInterfaceFlags = 21'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "snapshot-doh-not-inferred"
+            What = "The snapshot no longer marks encrypted DNS for a known server the owner had without it"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($doh.Count -eq 0 -and $servers.Count -gt 0) {'
+            Replace = 'if ($false) {'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-known-template-skipped"
+            What = "Undo no longer turns encrypted DNS on for a known server when the record holds no encrypted DNS entry"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if (-not $tpl) { continue }'
+            Replace = 'if ($true) { continue }'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
     )
 }
