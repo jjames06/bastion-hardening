@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools/Split-BastionMonolith.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Historical one-time splitter that created the modular src\ layout from v15.8.4 monolith. Do not run against current tree.
 # Called by: Nobody on a current checkout.
 # Calls: Archive monolith in tools/archive.
@@ -229,7 +229,7 @@ $Explicit = @{
   "Show-PolicyTasksRecoveryMenu" = "Recovery"
   "Show-SecurityMitigationsRecoveryMenu" = "Recovery"
   "Show-RecoveryMenu" = "Recovery"
-  "Enable-BastionRemoteDesktopSystem" = "Harden"  # low-level used by Apply
+  # Enable-BastionRemoteDesktopSystem was removed in 16.0.2 (Bastion never allows Remote Desktop).
   "Disable-BastionRemoteDesktopSystem" = "Harden"
   "Get-BastionRemoteDesktopSystemStatus" = "Harden"
 

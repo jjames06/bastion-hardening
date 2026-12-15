@@ -1,6 +1,6 @@
 # Bastion code map
 
-Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0.1** (see CHANGELOG.md).
+Selective Windows 10/11 hardening for a PC you administer. GNU GPLv3. Version **16.0.2** (see CHANGELOG.md).
 
 Not Rampart (hostname checker, [jjames06/Rampart](https://github.com/jjames06/Rampart)) and not the practice website. This program never points at a URL.
 
@@ -49,16 +49,16 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `Bastion-Hardening.ps1` | Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load). |
 | `src/Bastion.Apply.ps1` | ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check. |
 | `src/Bastion.Browsers.ps1` | Per-browser policy modes and optional ECH locks. Writes on confirm (NOW), not only at Apply. |
-| `src/Bastion.Config.ps1` | Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo). |
+| `src/Bastion.Config.ps1` | Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo). Save-UndoData merges with the existing undo file: earlier priors always win. Complete-BastionUndoRecord retires the record after Undo (kept as .undone-<time>.json) with only the unrestored parts left; Test-BastionApplyUndoReady checks the record before YES. Records store ApplyAccount. ACLs by SID; the data folder is owned by Administrators. |
 | `src/Bastion.Core.ps1` | Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module. |
 | `src/Bastion.Cve.ps1` | Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default. |
 | `src/Bastion.Dns.ps1` | Preferred DNS provider catalog, per-interface DoH (DohFlags=17 + template), apply/restore of DNS. Snapshot is DPAPI-protected in undo. |
-| `src/Bastion.Harden.ps1` | Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host allow/deny. |
+| `src/Bastion.Harden.ps1` | Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host status and deny. |
 | `src/Bastion.Init.ps1` | First module. Declares $script: paths, stats, catalogs, DPAPI entropy salt. No functions. |
 | `src/Bastion.Menus.ps1` | Interactive UI. Most menus save preferences only. Windows changes when Apply (8) or the documented NOW paths run (browsers, uninstall, DNS A, Recovery). |
 | `src/Bastion.Network.ps1` | Optional workstation LAN hygiene (outbound leak-ish settings). Recovery fingerprints the live gateway; it does not assume a Bell GigaHub. |
 | `src/Bastion.Programs.ps1` | Catalog-only winget installs (no free-typed package IDs) and uninstall-on-confirm. |
-| `src/Bastion.Recovery.ps1` | Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies. |
+| `src/Bastion.Recovery.ps1` | Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies. Firewall Undo turns back on only the rules in FirewallRulePriors (for 16.0.1 and earlier files, only the group's rules Windows turns on by default) and restores FirewallProfilePriors. Undo reports restored N / could not restore M, keeps Print Spooler's recorded start type, and retires the record when done. |
 | `src/Bastion.Services.ps1` | High-risk and Xbox service lists, firewall groups, scheduled-task paths. Disable/restore with undo. |
 | `tools-elevate-self.ps1` | Relaunch the current script elevated via UAC (used if someone starts the .ps1 directly). |
 | `tools-run-bootstrap.ps1` | Unblock-File on the extracted tree (Mark of the Web) then launch Bastion-Hardening.ps1 with Process Bypass. |
@@ -67,7 +67,29 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `tools/archive/Bastion-Hardening-v15.8.4-monolith.ps1` | Frozen pre-modular Bastion (v15.8.4) kept so reviewers can diff the split. Not shipped in the user zip. |
 | `tools/pack-release.ps1` | Build dist/bastion-hardening-v<ScriptVersion>.zip (forward-slash entries) with src, bat, licence, CHANGELOG, docs/wiki. Verifies the staged MANIFEST and smoke-loads the staged copy first. |
 | `tools/Test-BastionManifest.ps1` | Read-only check that src\MANIFEST.sha256 matches a src folder and lists every module. Used by CI and before a PR. |
-| `.github/workflows/ci.yml` | Release-safety CI: MANIFEST vs checkout and vs a git-archive (Download ZIP) copy, smoke load on 5.1 and 7, real packer run. Never runs Apply or Dry Run. |
+| `tools/Invoke-BastionLint.ps1` | PSScriptAnalyzer gate: fails on any Error, prints the Warning baseline by rule. Skips tools/archive. Used by CI job lint. |
+| `tools/PSScriptAnalyzerSettings.psd1` | Lint rules: Error + Warning severities; only PSAvoidUsingWriteHost excluded (interactive coloured console), with the reason in the file. |
+| `.github/workflows/ci.yml` | CI: release-safety (MANIFEST vs checkout and vs a git-archive copy, smoke load on 5.1 and 7, real packer run), pester (all tests on 5.1 and 7, NUnit XML artifacts), lint (PSScriptAnalyzer). Apply / Dry Run / Undo run only inside the mocked System tests on the disposable runner. |
+| `.github/workflows/release.yml` | Release candidate (review 3): only on a pushed `v*` tag. Checks the tag matches ScriptVersion, runs the full suite (5.1 and 7, pure and System) and lint, packs with `tools/pack-release.ps1` (fixed entry order and timestamps), checks the zip's src against its MANIFEST, writes `SHA256SUMS.txt`, and uploads both to a DRAFT release. It never publishes, and refuses a tag that already has a release (draft or published). Guarded by `tests/Version.Tests.ps1`. |
+| `tests/Bastion.TestHelpers.ps1` | Shared Pester helpers: module paths in bootstrap order, the deny-by-default safety net, TestDrive data directory, System-test gate. Read docs/TESTING.md first. |
+| `tests/Invoke-BastionTests.ps1` | Runs the suite. Pure tests only unless on a GitHub-hosted runner (GITHUB_ACTIONS=true and RUNNER_ENVIRONMENT=github-hosted) or BASTION_TESTS_ALLOW_SYSTEM=1. Optional NUnit XML output. |
+| `tests/SafetyNet.Tests.ps1` | Pure. Proves the safety net covers every command and static .NET call in src, that module load runs no command, and that System tests run only on GitHub-hosted runners or by opt-in. |
+| `tests/Core.Tests.ps1` | Pure. https link validation (ConvertTo-BastionSafeHttpsUri, Open-UrlSafe) and Read-MenuChoice / Read-YesNo / Read-ConfirmYes. |
+| `tests/Validators.Tests.ps1` | Pure. Install-root paths (including stream names, trailing dots or spaces and 8.3 short names), catalog-only winget IDs, interface GUID normalising. |
+| `tests/Manifest.Tests.ps1` | Pure. tools/Test-BastionManifest.ps1 and the bootstrap integrity check on copies of src (pass, mismatch, LF copy, unlisted, malformed, missing). |
+| `tests/Version.Tests.ps1` | Pure. ScriptVersion matches CHANGELOG, README, CODEMAP, SECURITY, every CODEMAP FILE header and the pack-release derivation. |
+| `tests/Config.Tests.ps1` | Pure. DPAPI Protect/Unprotect round trip, Bastion-Config.json save/load in TestDrive, and the data folder lockdown (once per folder per session, again if the folder is recreated). |
+| `tests/System.DryRun.Tests.ps1` | System (CI only). Dry Run makes zero system-changing calls and prints its report. |
+| `tests/System.Apply.Tests.ps1` | System (CI only). Apply refuses without a restore point unless YES is typed. |
+| `tests/System.Undo.Tests.ps1` | System (CI only). Apply undo records (services, firewall, DNS, RDP) restored by Recovery Undo; CVE undo DPAPI-only. |
+| `tests/Undo.Tests.ps1` | Pure. Save-UndoData and Save-BastionCveUndo merge: earlier priors (services, firewall rules, DNS per adapter, RDP host, CVE values) always win; 16.0 and 16.0.1 undo files still load and merge; secrets DPAPI-only. |
+| `tests/System.UndoMerge.Tests.ps1` | System (CI only). Apply twice then Undo returns a fake PC to its state from before the first Apply (firewall rule by rule and profiles); Apply, Undo, change, Apply, Undo keeps the change; Print Spooler restore; Undo failure summary and no-record Undo; a crash mid-Apply keeps the record; a CVE revert retires its record; Undo from a 16.0.1 file; CVE fixes twice then revert; revert from 16.0 and 16.0.1 CVE files. |
+| `tests/ErrorPaths.Tests.ps1` | Pure. 16.0.2 error paths: an unreadable undo or CVE undo file is moved aside, never overwritten blind; a failed undo save is listed in the Apply summary; DPAPI blobs from another Windows user, refused saved install locations and a lower-case yes each give plain-words messages. |
+| `tests/System.ErrorPaths.Tests.ps1` | System (CI only). Undo and CVE revert with a damaged record change nothing; Undo with DNS and RDP priors from another Windows user restores the services only, names that account, and keeps the DNS and RDP parts. |
+| `tests/UndoLifecycle.Tests.ps1` | Pure. 16.0.2 review: a finished Undo retires the record (Apply, Undo, change, Apply, Undo), partial Undo keeps only unrestored parts, ApplyAccount in records and messages, Apply and CVE checks before YES, a 16.0.1 record that looks undone is set aside, merge edge cases, a saved install choice on an unplugged drive is kept. |
+| `tests/manual/MANUAL-TEST-16.0.2.md` | Hands-on checklist for the owner on a real PC before release (Apply twice, Undo, second cycle, error messages, upgrade from 16.0). In the source repository only (https://github.com/jjames06/bastion-hardening/tree/main/tests/manual), not in the release zip. |
+| `tests/fixtures/*.json` | Undo files in the exact 16.0 / 16.0.1 formats (Bastion-LastApply.json, Bastion-CveUndo.json). DPAPI blobs are placeholders, wrapped for the current user at test time. No CODEMAP header (JSON has no comments). |
+| `docs/TESTING.md` | How to run tests safely, what is CI-only and why, how the safety net works. |
 | `.gitattributes` | Pins CRLF for scripts and src\ so every way of getting the source matches the MANIFEST. Do not remove. |
 | `CHANGELOG.md` | Customer-facing list of what changed in each published version. Ships in the zip. |
 | `tools/publish-wiki.ps1` | Sync docs/wiki to the GitHub wiki remote. |

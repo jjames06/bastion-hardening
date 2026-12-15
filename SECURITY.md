@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---------|-----------|
-| 16.0.1  | Yes (current) - https-only link validation; source downloads pass the integrity check; see [CHANGELOG.md](CHANGELOG.md); always use `.bat` |
-| 16.0    | Superseded - Known CVE checks (main menu C, Recovery hub 7); Defender update health; prefer 16.0.1 |
+| 16.0.2  | Yes (current) - Undo keeps the settings from before your first Apply; damaged undo records are kept and never overwritten; exact YES confirms; Windows folder never an install location; https-only link validation; source downloads pass the integrity check; see [CHANGELOG.md](CHANGELOG.md); always use `.bat` |
+| 16.0.1  | Not released on its own (prepared, then included in 16.0.2) |
+| 16.0    | Superseded - Known CVE checks (main menu C, Recovery hub 7); Defender update health; prefer 16.0.2 |
 | 15.9.9  | Unpublished (folded into 16.0) |
 | 15.9.8  | Superseded - opt-in LanHygiene; Recovery home-gateway fingerprint; CFA extra paths; prefer 16.0 |
 | 15.9.7  | Superseded - Help color-coded docs; prefer 15.9.9 |
@@ -59,7 +60,7 @@ Full inventory: [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md).
 | DNS / RDP undo secrets | DNS snapshot and RDP host prior are **DPAPI-encrypted** in that file; ACL SYSTEM + Administrators. Same elevating account can decrypt; full account compromise still can. See [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md) |
 | CVE undo | `Bastion-CveUndo.json` **ItemsProtected** uses the same DPAPI helper. No plaintext fallback if wrap fails. Legacy plaintext `Items` still reads. |
 | Config preferences | `Bastion-Config.json` is not a secret store (section toggles, custom paths); on save Bastion applies the same **SYSTEM + Administrators** ACL to reduce casual local reads |
-| Data directory | When the folder leaf is `Bastion`, a SYSTEM + Administrators directory ACL with inheritance covers logs and JSON. Legacy flat `C:\Temp` is never ACL'd as a whole. |
+| Data directory | `%ProgramData%\Bastion`, created with SYSTEM + Administrators only (given at creation, inherited by new files), and checked with every folder above it before each use. A folder that fails is renamed aside and never used. Older folders (`C:\Temp\Bastion`, flat `C:\Temp`) are read once, file by file. |
 | Product source | Plain-text `src\*.ps1` + integrity MANIFEST; encrypt **data**, never code (GPLv3) |
 | Display privacy | Winget preflight / Audit do not echo the full winget executable path (often under a user profile). Data-directory path still appears on the main menu by design. |
 | Encrypted Client Hello (ECH) | Never written unless you opt in under Strict in menu **6** - see [docs/BROWSER-POLICIES-AND-ECH.md](docs/BROWSER-POLICIES-AND-ECH.md) |

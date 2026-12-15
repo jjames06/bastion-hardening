@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: Bastion-Hardening.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load).
 # Called by: Bastion-Hardening.bat. Direct .ps1 double-click often dies on Restricted policy.
 # Calls: Every src\Bastion.*.ps1 via $script:BastionSourceModules. Verifies src\MANIFEST.sha256.
@@ -9,7 +9,7 @@
 # Map: docs/CODEMAP.md - read that file first for the run/load graph.
 <#
 .SYNOPSIS
-    Bastion Hardening Framework v16.0.1 FINAL
+    Bastion Hardening Framework v16.0.2 FINAL
 
 .DESCRIPTION
     Selective Windows hardening for a personal or small-team workstation.
@@ -40,7 +40,7 @@
     Used by packaging smoke tests; skips menus and data-store full UI path after load.
 
 .NOTES
-    Version 16.0.1 FINAL. System Restore is the strongest rollback. Run elevated.
+    Version 16.0.2 FINAL. System Restore is the strongest rollback. Run elevated.
     Save as UTF-8 (ASCII subset preferred). Licensed under GNU GPLv3 - see LICENSE
     and NOTICE in the project root.
 
@@ -62,7 +62,8 @@
     v15.9.9: Folded into 16.0 (never shipped as a public zip).
     v16.0: Known CVE checks category (main menu C, Recovery hub 7, optional Apply section). Defender update health (BigDiskBuster compensating control). Catalog detects Windows 10/11 issues Bastion can scan and, where a reliable non-exploit fix exists, remediate after confirm.
     v16.0 patch: FIREWALL-LAN; SMBDirect; Office Click-to-Run reminder; SMBv3 DisableCompression; RDP NLA; finish-it-yourself banners; CVE undo DPAPI wrap (no plaintext fallback); Bastion-folder directory ACL; scan cache for Defender/SMB1/firewall; faster Office detect (no full Uninstall hive walk). Product version stays 16.0.
-    v16.0.1: Links open only after full https address validation (System.Uri parse). Source downloads from GitHub (git clone or Download ZIP) now pass the MANIFEST integrity check (.gitattributes pins CRLF). Release zip uses standard forward-slash entry names. From 16.0.1 on, every shipped change gets a new version number.
+    v16.0.1: Prepared but not released on its own; included in 16.0.2. Links open only after full https address validation (System.Uri parse). Source downloads from GitHub (git clone or Download ZIP) now pass the MANIFEST integrity check (.gitattributes pins CRLF). Release zip uses standard forward-slash entry names. Plain-words message when Bastion files are damaged.
+    v16.0.2: Undo keeps the state from before the FIRST Apply (a second Apply no longer wipes service, firewall, DNS or RDP host undo; CVE undo accumulates) and restores firewall rules one by one. Write-Log no longer recurses when the data folder is not named Bastion. Read-ConfirmYes needs exact YES. Test-SafeInstallRoot refuses the Windows folder itself. An unreadable undo or CVE undo file is moved aside (renamed, kept for support), never overwritten blind; Undo and CVE revert change nothing on a damaged record. Data folder ACL set once per folder per session. Includes 16.0.1. From 16.0.2 on, every shipped change gets a new version number.
 #>
 param(
     [switch]$BastionSmokeLoadOnly
@@ -131,7 +132,7 @@ $script:BastionRequiredCommands = @(
     "Show-CveChecksMenu",
     "Invoke-BastionCveScan",
     "Protect-BastionBlob",
-    "Set-BastionSensitiveDirectoryAcl",
+    "Initialize-BastionDataFolder",
     "Save-BastionCveUndo"
 )
 
@@ -266,7 +267,7 @@ function Test-BastionSourceIntegrity {
         if ($actual -ne $hash) {
             return [PSCustomObject]@{
                 Ok      = $false
-                Message = "Hash mismatch for $rel (expected $hash, got $actual). Re-download the official release or regenerate MANIFEST if you intentionally edited sources."
+                Message = "Hash mismatch for $rel (expected $hash, got $actual). To fix it, download a fresh copy of the official release and extract it into a new, empty folder."
             }
         }
         $checked++
@@ -433,15 +434,25 @@ if ($BastionSmokeLoadOnly) {
 try {
     Test-BastionCommandsPresent | Out-Null
 
-    # Path bind was deferred until after Config module load (functions available).
+    # The data folder is %ProgramData%\Bastion, created with locked permissions and checked before
+    # use. If it cannot be made safe, Bastion stops here, before it changes anything (fail closed).
     $resolvedLog = Resolve-BastionLogDirectory
-    if ($resolvedLog) {
-        Bind-BastionDataPaths -LogDirectory $resolvedLog
-    } else {
-        Write-Host "  WARNING: Could not create a writable Bastion data directory." -ForegroundColor Red
-        Write-Host "  Tried C:\Temp\Bastion, C:\Temp, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, %TEMP%\Bastion." -ForegroundColor Yellow
-        Bind-BastionDataPaths -LogDirectory "C:\Temp\Bastion"
+    if (-not $resolvedLog) {
+        Write-Host ""
+        Write-Host ("  {0}" -f $script:BastionDataFolderNotice) -ForegroundColor Red
+        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
     }
+    Bind-BastionDataPaths -LogDirectory $resolvedLog
+
+    # One Bastion window at a time: two windows must never Apply or Undo at once. The primary lock
+    # is a file in the checked admin-only data folder (16.0.2 review 4), so it comes after the folder.
+    $single = Enter-BastionSingleInstance -LockDirectory $resolvedLog
+    if (-not $single.Ok) {
+        Write-Host ""
+        Write-Host ("  {0}" -f $single.Message) -ForegroundColor Yellow
+        Exit-BastionBootstrap -Code 1 -Message "Press any key to exit..."
+    }
+    if ($single.Notice) { Write-Host ("  {0}" -f $single.Notice) -ForegroundColor Yellow }
 
     if (-not (Ensure-BastionPaths)) {
         Write-Host ("Cannot initialize {0}. Exiting." -f $script:Config.LogDirectory) -ForegroundColor Red

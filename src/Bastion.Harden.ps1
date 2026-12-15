@@ -1,6 +1,6 @@
 # CODEMAP FILE: src/Bastion.Harden.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
-# Role: Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host allow/deny.
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Role: Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host status and deny.
 # Called by: Apply, Dry Run, Audit, Recovery.
 # Calls: ProgramDefs, BloatAppxList, WowInstallRoots, StrictHandleExceptionPaths.
 # Invariants: StrictHandle is system-wide; Bastion auto-excepts discovered Wow*.exe and *_loader.dll siblings. Recovery > 6 reverses. Honesty: other titles may still break (issue #18).
@@ -15,7 +15,7 @@
 #   Game DVR silence, OneDrive removal, bloat Appx detection, Defender CFA allow paths,
 #   Defender update health (disk, signature age, TEMP fill files, optional daily task),
 #   World of Warcraft discovery for StrictHandle exceptions, registry soft-set helpers,
-#   suggestion restore, and OS Remote Desktop host allow/deny.
+#   suggestion restore, and OS Remote Desktop host status and deny (Bastion never allows it).
 #
 # Load-order position: 8 of 11 (after Dns, before Apply).
 #   Order: Init, Core, Config, Programs, Services, Browsers, Dns, Harden, Apply, Recovery, Menus.
@@ -629,14 +629,12 @@ function Install-BastionDefenderHealthTask {
       Undo implications:
         Uninstall-BastionDefenderHealthTask (Recovery option 5).
     #>
+    # The task runs this script as SYSTEM, so it lives only in the checked data folder and is
+    # written as a new locked file (16.0.2 review 3; never C:\Temp\Bastion).
+    if (-not (Ensure-BastionPaths)) { throw "the Bastion data folder is not ready" }
     $dir = $script:Config.LogDirectory
-    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "C:\Temp\Bastion" }
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
     $scriptPath = Join-Path $dir "Bastion-DefenderUpdateHealth.ps1"
-    $utf8 = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText($scriptPath, (Get-BastionDefenderHealthTaskScriptText), $utf8)
+    Write-BastionRecordFileAtomic -Path $scriptPath -Content (Get-BastionDefenderHealthTaskScriptText)
     $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arg = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}"' -f $scriptPath
     $action = New-ScheduledTaskAction -Execute $psExe -Argument $arg
@@ -1465,45 +1463,6 @@ function Get-BastionRemoteDesktopSystemStatus {
     }
 }
 
-function Enable-BastionRemoteDesktopSystem {
-    <#
-      Purpose:
-        Allow OS Remote Desktop (fDenyTSConnections=0) and start TermService Automatic.
-
-      When called:
-        Recovery remote access path. Immediate apply.
-
-      Side effects:
-        HKLM Terminal Server registry; TermService start type and Start-Service.
-
-      Undo implications:
-        Firewall group may still block; full RDP needs OPEN group + ALLOWED + service.
-        Reverse: Disable-BastionRemoteDesktopSystem or RdpHostLock Apply.
-    #>
-    # Optional layer beyond firewall groups: Windows "allow remote connections to this computer".
-    try {
-        $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
-        if (-not (Test-Path -LiteralPath $path)) {
-            Write-Status "Terminal Server registry path missing on this edition/build" "Failed"
-            return $false
-        }
-        Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Status "fDenyTSConnections=0 (system allows Remote Desktop connections)" "Applied"
-        try {
-            Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
-            Start-Service -Name TermService -ErrorAction Stop
-            Write-Status "TermService: Automatic and running" "Applied"
-        } catch {
-            Write-Status ("TermService start/config failed: {0}. Next step: services.msc -> Remote Desktop Services." -f $_.Exception.Message) "Warn"
-        }
-        Write-Log "Enable-BastionRemoteDesktopSystem done" -NoConsole
-        return $true
-    } catch {
-        Write-Status ("Allow RDP system failed: {0}" -f $_.Exception.Message) "Failed"
-        return $false
-    }
-}
-
 function Disable-BastionRemoteDesktopSystem {
     <#
       Purpose:
@@ -1531,7 +1490,8 @@ function Disable-BastionRemoteDesktopSystem {
             try {
                 Stop-Service -Name TermService -Force -ErrorAction SilentlyContinue
                 Set-Service -Name TermService -StartupType Manual -ErrorAction Stop
-                Write-Status "TermService: stopped and Manual (can be started later if needed)" "Applied"
+                $after = Get-BastionRemoteDesktopSystemStatus
+                Write-Status (Get-BastionTermServiceLockText -Status $after.ServiceStatus -StartType $after.ServiceStartType) "Applied"
             } catch {
                 Write-Status ("TermService stop/config: {0}" -f $_.Exception.Message) "Warn"
             }

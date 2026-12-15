@@ -1,0 +1,44 @@
+# Inbound rules of three firewall groups on a clean Windows Sandbox (Windows 11), before any Bastion run.
+# Recorded by the fifth independent review, round 2 (A-rules-default.txt), December 14, 2026.
+# Format: Name | DisplayName | profile=... | enabled=True or False
+== Network Discovery
+NETDIS-LLMNR-In-UDP | Network Discovery (LLMNR-UDP-In) | profile=Domain, Public | enabled=False
+NETDIS-DAS-In-UDP-Active | Network Discovery (WSD-In) | profile=Private | enabled=True
+NETDIS-SSDPSrv-In-UDP-Teredo | Network Discovery for Teredo (SSDP-In) | profile=Public | enabled=True
+NETDIS-FDPHOST-In-UDP-Active | Network Discovery (WSD-In) | profile=Private | enabled=True
+NETDIS-WSDEVNT-In-TCP-Active | Network Discovery (WSD Events-In) | profile=Private | enabled=True
+NETDIS-WSDEVNTS-In-TCP-Active | Network Discovery (WSD EventsSecure-In) | profile=Private | enabled=True
+NETDIS-UPnPHost-In-TCP-Active | Network Discovery (UPnP-In) | profile=Private | enabled=True
+NETDIS-NB_Name-In-UDP | Network Discovery (NB-Name-In) | profile=Public | enabled=False
+NETDIS-NB_Datagram-In-UDP-NoScope | Network Discovery (NB-Datagram-In) | profile=Domain | enabled=False
+NETDIS-FDRESPUB-WSD-In-UDP-Active | Network Discovery (Pub-WSD-In) | profile=Private | enabled=True
+NETDIS-WSDEVNT-In-TCP-NoScope | Network Discovery (WSD Events-In) | profile=Domain | enabled=False
+NETDIS-WSDEVNTS-In-TCP-NoScope | Network Discovery (WSD EventsSecure-In) | profile=Domain | enabled=False
+NETDIS-SSDPSrv-In-UDP | Network Discovery (SSDP-In) | profile=Domain, Public | enabled=False
+NETDIS-DAS-In-UDP | Network Discovery (WSD-In) | profile=Domain, Public | enabled=False
+NETDIS-NB_Name-In-UDP-Active | Network Discovery (NB-Name-In) | profile=Private | enabled=True
+NETDIS-NB_Datagram-In-UDP | Network Discovery (NB-Datagram-In) | profile=Public | enabled=False
+NETDIS-UPnPHost-In-TCP | Network Discovery (UPnP-In) | profile=Public | enabled=False
+NETDIS-NB_Name-In-UDP-NoScope | Network Discovery (NB-Name-In) | profile=Domain | enabled=False
+NETDIS-UPnPHost-In-TCP-Teredo | Network Discovery for Teredo (UPnP-In) | profile=Public | enabled=True
+NETDIS-SSDPSrv-In-UDP-Active | Network Discovery (SSDP-In) | profile=Private | enabled=True
+NETDIS-LLMNR-In-UDP-Active | Network Discovery (LLMNR-UDP-In) | profile=Private | enabled=True
+NETDIS-WSDEVNTS-In-TCP | Network Discovery (WSD EventsSecure-In) | profile=Public | enabled=False
+NETDIS-NB_Datagram-In-UDP-Active | Network Discovery (NB-Datagram-In) | profile=Private | enabled=True
+NETDIS-WSDEVNT-In-TCP | Network Discovery (WSD Events-In) | profile=Public | enabled=False
+NETDIS-UPnPHost-In-TCP-NoScope | Network Discovery (UPnP-In) | profile=Domain | enabled=False
+NETDIS-FDRESPUB-WSD-In-UDP | Network Discovery (Pub-WSD-In) | profile=Domain, Public | enabled=False
+NETDIS-FDPHOST-In-UDP | Network Discovery (WSD-In) | profile=Domain, Public | enabled=False
+== mDNS
+MDNS-In-UDP-Private-Active | mDNS (UDP-In) | profile=Private | enabled=True
+MDNS-In-UDP-Domain-Active | mDNS (UDP-In) | profile=Domain | enabled=True
+MDNS-In-UDP-Public-Active | mDNS (UDP-In) | profile=Public | enabled=True
+== Remote Assistance
+RemoteAssistance-DCOM-In-TCP-NoScope-Active | Remote Assistance (DCOM-In) | profile=Domain | enabled=True
+RemoteAssistance-RAServer-In-TCP-NoScope-Active | Remote Assistance (RA Server TCP-In) | profile=Domain | enabled=True
+RemoteAssistance-PnrpSvc-UDP-In-EdgeScope | Remote Assistance (PNRP-In) | profile=Public | enabled=False
+RemoteAssistance-PnrpSvc-UDP-In-EdgeScope-Active | Remote Assistance (PNRP-In) | profile=Domain, Private | enabled=True
+RemoteAssistance-SSDPSrv-In-UDP-Active | Remote Assistance (SSDP UDP-In) | profile=Domain, Private | enabled=True
+RemoteAssistance-In-TCP-EdgeScope | Remote Assistance (TCP-In) | profile=Public | enabled=False
+RemoteAssistance-SSDPSrv-In-TCP-Active | Remote Assistance (SSDP TCP-In) | profile=Domain, Private | enabled=True
+RemoteAssistance-In-TCP-EdgeScope-Active | Remote Assistance (TCP-In) | profile=Domain, Private | enabled=True

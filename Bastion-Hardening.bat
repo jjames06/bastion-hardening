@@ -1,6 +1,6 @@
 @echo off
 rem CODEMAP FILE: Bastion-Hardening.bat
-rem Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+rem Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 rem Role: Official end-user launcher. Self-elevates, Unblock-File / MOTW, starts Bastion-Hardening.ps1 with Process Bypass.
 rem Called by: Double-click from the unzipped release.
 rem Calls: tools-run-bootstrap.ps1, then Bastion-Hardening.ps1.

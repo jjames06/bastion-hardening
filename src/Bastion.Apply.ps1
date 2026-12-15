@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Apply.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check.
 # Called by: Menus 7/8/Quick. Pack smoke does not Apply.
 # Calls: Services, Dns, Harden, Programs, Browsers. Save-UndoData after Apply.
@@ -276,11 +276,67 @@ function New-BastionRestorePoint {
         Write-Log ("Restore point created: {0}" -f $custom)
         return $true
     } catch {
-        Write-Host ("  Restore point FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
-        Write-Host "  Next step: sysdm.cpl > System Protection > turn on for OS drive > Create." -ForegroundColor Yellow
-        Write-Log ("Restore point failed: {0}" -f $_.Exception.Message) -Level Warning
+        # VM finding 9: plain words on screen; Windows' own error text goes to the log only.
+        Write-Host "  Windows did not create the restore point. Nothing else was changed." -ForegroundColor Red
+        Write-Host "  The most common cause is that System Protection is turned off for the Windows drive (C:)." -ForegroundColor Yellow
+        Write-Host "  What to do: press Start, type sysdm.cpl and press Enter, open the System Protection tab, select the C: drive," -ForegroundColor Yellow
+        Write-Host "  click Configure, choose Turn on system protection, click OK, then try again. Details for support are in the Bastion log." -ForegroundColor Yellow
+        Write-Log ("Restore point failed: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
         return $false
     }
+}
+
+function Get-BastionDryRunDnsItem {
+    <#
+    .SYNOPSIS
+      Dry Run verdict and words for the DNS section (VM finding 7). Pure.
+    .DESCRIPTION
+      With no eligible adapter Apply changes no DNS, so the preview says so ("none eligible", as
+      main menu D does) instead of "Would change".
+    .OUTPUTS
+      @{ Verdict = "Would change"|"Already OK"|"Skipped"; Detail = [string] }
+    #>
+    param([string]$ProviderName, [string]$Label, [string[]]$Need = @(), [string[]]$Ok = @())
+    $Need = @($Need | Where-Object { $_ }); $Ok = @($Ok | Where-Object { $_ })
+    if ($Need.Count -eq 0 -and $Ok.Count -eq 0) {
+        return @{ Verdict = "Skipped"; Detail = "Live adapters: none eligible (same as main menu D), so Apply would not change DNS" }
+    }
+    if ($Need.Count -eq 0) {
+        return @{ Verdict = "Already OK"; Detail = ("{0}-first on: {1} (VPN may still override while connected)" -f $ProviderName, ($Ok -join ", ")) }
+    }
+    if ($Ok.Count -gt 0) {
+        return @{ Verdict = "Would change"; Detail = ("Snapshot prior DNS (encrypted), then set {0} on: {1}; already OK: {2}" -f $ProviderName, ($Need -join ", "), ($Ok -join ", ")) }
+    }
+    return @{ Verdict = "Would change"; Detail = ("Snapshot prior DNS (encrypted), then set {0} ({1}) on: {2}" -f $ProviderName, $Label, ($Need -join ", ")) }
+}
+
+function Get-BastionDryRunRdpTriadItem {
+    <#
+    .SYNOPSIS
+      Dry Run line for Remote Desktop as it is now (VM finding 7). Pure.
+    .DESCRIPTION
+      "Already OK" only when Remote Desktop is off at the system switch and its firewall group is
+      closed. Otherwise it is information (no counter), never "Already OK".
+    #>
+    param([string]$GroupLabel, [bool]$GroupOpen, [string]$SystemLabel, [string]$ServiceStatus, [string]$StartType)
+    $facts = ("Firewall group={0}; system={1}; TermService={2}/{3}" -f $GroupLabel, $SystemLabel, $ServiceStatus, $StartType)
+    if ($SystemLabel -eq "DENIED" -and -not $GroupOpen) {
+        return @{ Verdict = "Already OK"; Detail = ("Remote Desktop is off. {0}" -f $facts) }
+    }
+    return @{ Verdict = "Info"; Detail = ("Remote Desktop is on or partly open now (other computers may be able to connect). {0}. The Firewall and RdpHostLock sections are what turn it off." -f $facts) }
+}
+
+function Get-BastionTermServiceLockText {
+    <#
+    .SYNOPSIS
+      What Apply's Remote Desktop lock says about Remote Desktop Services, from the state Windows
+      reports after the change (VM finding 5). Pure.
+    #>
+    param([string]$Status, [string]$StartType)
+    if ($Status -eq "Stopped") {
+        return ("Remote Desktop Services (TermService): stopped, start type {0}" -f $StartType)
+    }
+    return ("Remote Desktop Services (TermService): start type {0}; Windows shows it {1} (another Windows feature, for example a virtual machine's console, can start it again). Remote Desktop itself stays off (fDenyTSConnections=1), so other computers cannot sign in with it." -f $StartType, $Status.ToLowerInvariant())
 }
 
 function Invoke-DryRun {
@@ -352,8 +408,8 @@ function Invoke-DryRun {
         try {
             $rdg = Get-BastionFirewallGroupInboundStatus -DisplayGroup "Remote Desktop"
             $rdp = Get-BastionRemoteDesktopSystemStatus
-            Show-DryItem "RDP triad (live)" "Already OK" ("Firewall group={0}; system={1}; TermService={2}/{3}" -f `
-                $rdg.Label, $rdp.SystemLabel, $rdp.ServiceStatus, $rdp.ServiceStartType)
+            $triad = Get-BastionDryRunRdpTriadItem -GroupLabel $rdg.Label -GroupOpen ([bool]$rdg.Open) -SystemLabel $rdp.SystemLabel -ServiceStatus $rdp.ServiceStatus -StartType $rdp.ServiceStartType
+            Show-DryItem "RDP triad (live)" $triad.Verdict $triad.Detail
         } catch {
             Show-DryItem "RDP triad (live)" "Skipped" "Could not query RDP host status"
         }
@@ -425,13 +481,8 @@ function Invoke-DryRun {
                     else { $need += $a.Name }
                 } catch { $need += $a.Name }
             }
-            if ($need.Count -eq 0 -and $ok.Count -gt 0) {
-                Show-DryItem "DNS" "Already OK" ("{0}-first on: {1} (VPN may still override while connected)" -f $prov.DisplayName, ($ok -join ", "))
-            } elseif ($ok.Count -gt 0) {
-                Show-DryItem "DNS" "Would change" ("Snapshot prior DNS (encrypted), then set {0} on: {1}; already OK: {2}" -f $prov.DisplayName, ($need -join ", "), ($ok -join ", "))
-            } else {
-                Show-DryItem "DNS" "Would change" ("Snapshot prior DNS (encrypted), then set eligible adapters to {0} ({1})" -f $prov.DisplayName, $label)
-            }
+            $dnsItem = Get-BastionDryRunDnsItem -ProviderName $prov.DisplayName -Label $label -Need $need -Ok $ok
+            Show-DryItem "DNS" $dnsItem.Verdict $dnsItem.Detail
         } catch {
             Show-DryItem "DNS" "Would change" ("Snapshot prior DNS if needed; set eligible adapters to {0}" -f $prov.DisplayName)
         }
@@ -887,7 +938,7 @@ function Invoke-SelfTest {
         $rdp = Get-BastionRemoteDesktopSystemStatus
         $detail = ("group={0}; system={1}; TermService={2}/{3}" -f $rdg.Label, $rdp.SystemLabel, $rdp.ServiceStatus, $rdp.ServiceStartType)
         if ($rdg.Label -eq "LOCKED" -and $rdp.SystemLabel -eq "DENIED") {
-            Add-Good "RDP triad" "Firewall locked + system denied" $detail "Full host needs OPEN group + ALLOWED + TermService"
+            Add-Good "RDP triad" "Firewall locked + system denied" $detail "To host Remote Desktop, turn it on in Settings > System > Remote Desktop"
         } elseif ($rdg.Label -eq "LOCKED") {
             Add-Good "RDP triad" "Firewall group locked" $detail "System host may still be ALLOWED; optional RdpHostLock section"
         } elseif ($rdp.SystemLabel -eq "ALLOWED" -and $rdg.Label -eq "OPEN") {
@@ -1180,6 +1231,60 @@ function Invoke-QuickHardening {
     }
 }
 
+function Get-BastionGroupedFailureLines {
+    <#
+    .SYNOPSIS
+      The Apply summary's failure lines, each message once, in first-seen order.
+    .DESCRIPTION
+      WHY: Apply saves the undo record before each part (16.0.2, S5). When saving fails, the
+            same message came up once per part and filled the summary (review 2 nit). A message
+            seen more than once now shows once, with "(happened N times)".
+      RETURN: [string[]].
+    #>
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Messages)
+    $order = [System.Collections.Generic.List[string]]::new()
+    $count = @{}
+    foreach ($m in @($Messages)) {
+        if ($null -eq $m) { continue }
+        if ($count.ContainsKey($m)) { $count[$m]++ } else { $count[$m] = 1; [void]$order.Add($m) }
+    }
+    $out = foreach ($m in $order) {
+        if ($count[$m] -gt 1) { "{0} (happened {1} times)" -f $m, $count[$m] } else { $m }
+    }
+    return @($out)
+}
+
+function Save-BastionApplyUndoProgress {
+    <#
+    .SYNOPSIS
+      Save the undo record so far, part way through Apply.
+    .DESCRIPTION
+      WHY: Called with the before-values of a part BEFORE Apply changes it, so if Apply stops
+            part way (crash, power, closed window, Ctrl+C) Undo still knows what was changed.
+            Save-UndoData merges (earlier priors win), so saving
+            the same Apply again only adds. It changes the hashtable it gets (it encrypts and
+            removes DnsSnapshot and RdpHostPrior), so it gets a copy.
+      RETURN (16.0.2 review 3): $true only when the record was saved. The caller changes
+            nothing in that part when it gets $false (fail closed): Undo could not reverse it.
+    #>
+    param([Parameter(Mandatory)][hashtable]$Track, $Services)
+    $copy = @{}
+    foreach ($k in @($Track.Keys)) { $copy[$k] = $Track[$k] }
+    $copy["DisabledServices"] = @($Services)
+    $r = @(Save-UndoData $copy)
+    return ($r.Count -gt 0 -and $r[-1] -eq $true)
+}
+
+function Write-BastionUndoSaveBlocked {
+    <#
+    .SYNOPSIS
+      Tell the user, in plain words, that one part of Apply changed nothing because its undo
+      record could not be saved first (16.0.2 review 3). Listed in the Apply summary (Failed).
+    #>
+    param([Parameter(Mandatory)][string]$Section)
+    Write-Status ("{0}: nothing was changed. Bastion saves what it is about to change before it changes it, so Undo can put it back, and that save did not work this time (the message about the undo record above says why and what to do). Then run Apply again." -f $Section) "Failed"
+}
+
 function Invoke-ApplyHardening {
     <#
       Purpose:
@@ -1200,8 +1305,12 @@ function Invoke-ApplyHardening {
         - Browser policy files; winget installs; Bastion undo + config files
 
       Undo implications:
-        Save-UndoData records DisabledServices, FirewallGroups, DnsSnapshot (DPAPI),
-        RdpHostPrior, ProgramsInstalledList, browser modes, sections run.
+        Save-UndoData records DisabledServices, FirewallGroups and rules, FirewallProfilePriors,
+        DnsSnapshot (DPAPI), RdpHostPrior, ProgramsInstalledList, browser modes, sections run.
+        The record is checked before YES (Test-BastionApplyUndoReady). Firewall profiles and
+        rules, services, DNS and Remote Desktop are saved to it BEFORE each of those parts is
+        changed (16.0.2 review 2, S5), so a stop part way (Ctrl+C, crash, power cut) leaves a
+        record that can undo what was already changed.
         Recovery hubs reverse many items; BloatApps/OneDrive/LSA are harder or reboot-bound.
         System Restore point (if created) is the broadest OS rollback.
 
@@ -1219,6 +1328,8 @@ function Invoke-ApplyHardening {
         ProgramsInstalled = 0; ServicesDisabled = 0
     }
     $script:ApplyFailures = [System.Collections.Generic.List[string]]::new()
+    # VM finding 4: the "undo record could not be saved" message is shown once per Apply.
+    $script:BastionUndoSaveProblemShown = $false
     $disabledServices = [System.Collections.Generic.List[object]]::new()
     $undoTrack = @{
         Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -1226,6 +1337,7 @@ function Invoke-ApplyHardening {
         SectionsRun = @()
         DisabledServices = @()
         FirewallGroups = @()
+        FirewallRulePriors = @()
         ProgramsInstalledList = @()
         BrowserPolicyMode = $script:BrowserPolicyMode
         BrowserPolicyModes = [ordered]@{}
@@ -1255,19 +1367,53 @@ function Invoke-ApplyHardening {
         return
     }
 
+    # Before anything changes (and before YES): Bastion must be able to record how to undo it.
+    # An older record is asked about once for this Apply, and set aside only after YES (review 3).
+    Start-BastionOlderRecordSession
+    $ready = Test-BastionApplyUndoReady -Defer
+    if (-not $ready.Ok) {
+        Stop-BastionOlderRecordSession
+        Write-Host ("  {0}" -f $ready.Message) -ForegroundColor Red
+        Write-Log $ready.Message -Level Warning -NoConsole
+        Wait-ForKey
+        return
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
+    if ($script:Sections["CveChecks"]) {
+        $cveReady = Test-BastionCveUndoReady -Defer
+        if (-not $cveReady.Ok) {
+            Stop-BastionOlderRecordSession
+            Write-Host ("  {0}" -f ($cveReady.Message -replace '^The CVE fixes did not start\.', 'Apply did not start (the Known CVE checks section is on).')) -ForegroundColor Red
+            Write-Host "  Or turn off the Known CVE checks section (main menu 4) and run Apply again." -ForegroundColor White
+            Wait-ForKey
+            return
+        }
+        if ($cveReady.Message) { Write-Status $cveReady.Message "Warn" }
+    }
+
     Show-ApplyPreview
 
     if (-not $SkipRestorePrompt) {
         if (-not (Confirm-RestorePointBeforeApply -ActionLabel "Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Apply cancelled." -ForegroundColor Yellow
             Start-Sleep -Seconds 1
             return
         }
         if (-not (Read-ConfirmYes -Prompt "  Type YES to begin Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Apply cancelled." -ForegroundColor Yellow
             return
         }
     }
+    # YES given: now (and only now) set aside the older records the owner chose Y for.
+    $setAside = Complete-BastionOlderRecordSession
+    if (-not $setAside.Ok) {
+        Write-Host ("  Apply did not start. {0}" -f $setAside.Message) -ForegroundColor Red
+        Wait-ForKey
+        return
+    }
+    if ($setAside.Message) { Write-Status $setAside.Message "Info" }
 
     Clear-BastionScreen
     Write-Header "APPLYING"
@@ -1277,13 +1423,23 @@ function Invoke-ApplyHardening {
     # Undo: FirewallGroups list for Recovery Network re-open. Does not change OS RDP host alone.
     if ($script:Sections["Firewall"]) {
         Write-Host "  [Firewall]" -ForegroundColor Cyan
+        # Record the profile settings first, so Undo can put them back.
         try {
-            Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
-                -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
-            Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
+            $undoTrack.FirewallProfilePriors = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object {
+                    [PSCustomObject]@{
+                        Name = [string]$_.Name; Enabled = [string]$_.Enabled
+                        DefaultInboundAction = [string]$_.DefaultInboundAction; DefaultOutboundAction = [string]$_.DefaultOutboundAction
+                    }
+                })
         } catch {
-            Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
+            Write-Status ("Could not read the firewall profile settings ({0}); Undo will not be able to put them back. Windows Security > Firewall can change them later." -f $_.Exception.Message) "Warn"
         }
+        # Find every enabled inbound rule Bastion will turn off, and record them all, before any
+        # firewall change (16.0.2 review 2, S5): a stop part way leaves a record Undo can use.
+        # Undo restores exactly these rules (each was enabled before), so a rule in the group
+        # that was already off stays off after Undo. One whose change then fails is still
+        # recorded; Undo turns on a rule that is already on, which changes nothing.
+        $plan = [System.Collections.Generic.List[object]]::new()
         foreach ($g in $script:FirewallGroups) {
             try {
                 $rules = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
@@ -1294,28 +1450,53 @@ function Invoke-ApplyHardening {
                     })
                 if ($rules.Count -eq 0) {
                     Write-Status ("Already off / no enabled inbound rules: {0}" -f $g) "Already"
-                } else {
-                    foreach ($rule in $rules) {
-                        try {
-                            Set-NetFirewallRule -InputObject $rule -Enabled False -Confirm:$false -ErrorAction Stop
-                        } catch {
-                            Write-Status ("Rule fail in {0} : {1}" -f $g, $rule.DisplayName) "Warn"
-                        }
-                    }
-                    Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $rules.Count, $g) "Applied"
-                    $undoTrack.FirewallGroups += $g
+                    continue
                 }
+                [void]$plan.Add(@{ Group = $g; Rules = $rules })
+                $undoTrack.FirewallGroups += $g
+                $undoTrack.FirewallRulePriors += [PSCustomObject]@{ Group = $g; Rules = @($rules | ForEach-Object {
+                            [PSCustomObject]@{ Name = [string]$_.Name; DisplayName = [string]$_.DisplayName; Enabled = "True" }
+                        }) }
             } catch {
                 Write-Status ("Firewall group '{0}' error: {1}" -f $g, $_.Exception.Message) "Warn"
             }
+        }
+        $fwSaved = Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices
+        if (-not $fwSaved) {
+            Write-BastionUndoSaveBlocked -Section "Windows Firewall"
+            $plan = @()
+        } else {
+            try {
+                Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled True `
+                    -DefaultInboundAction Block -DefaultOutboundAction Allow -Confirm:$false -ErrorAction Stop
+                Write-Status "Profiles: Enabled, Inbound=Block, Outbound=Allow" "Applied"
+            } catch {
+                Write-Status ("Firewall profile failed: {0}. Next step: wf.msc" -f $_.Exception.Message) "Failed"
+            }
+        }
+        foreach ($p in $plan) {
+            $off = 0
+            foreach ($rule in $p.Rules) {
+                try {
+                    Set-NetFirewallRule -InputObject $rule -Enabled False -Confirm:$false -ErrorAction Stop
+                    $off++
+                } catch {
+                    Write-Status ("Rule fail in {0} : {1}" -f $p.Group, $rule.DisplayName) "Warn"
+                }
+            }
+            Write-Status ("Disabled {0} inbound rule(s) in {1}" -f $off, $p.Group) "Applied"
         }
     }
 
     if ($script:Sections["HighRiskServices"]) {
         Write-Host "  [HighRiskServices]" -ForegroundColor Cyan
-        foreach ($s in (Get-HighRiskServicesForApply)) {
-            $entry = Disable-BastionService -Name $s
-            if ($entry) { [void]$disabledServices.Add($entry) }
+        $names = @(Get-HighRiskServicesForApply)
+        # Record the start types first, then change (review 2, S5).
+        foreach ($e in @(Get-BastionServiceUndoEntries -Names $names)) { [void]$disabledServices.Add($e) }
+        if (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices) {
+            foreach ($s in $names) { [void](Disable-BastionService -Name $s) }
+        } else {
+            Write-BastionUndoSaveBlocked -Section "High-risk services"
         }
     }
 
@@ -1341,12 +1522,15 @@ function Invoke-ApplyHardening {
 
     if ($script:Sections["XboxGaming"]) {
         Write-Host "  [XboxGaming]" -ForegroundColor Cyan
-        foreach ($s in $script:XboxServiceList) {
-            $entry = Disable-BastionService -Name $s
-            if ($entry) { [void]$disabledServices.Add($entry) }
+        # Record the start types first, then change (review 2, S5).
+        foreach ($e in @(Get-BastionServiceUndoEntries -Names @($script:XboxServiceList))) { [void]$disabledServices.Add($e) }
+        if (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices) {
+            foreach ($s in $script:XboxServiceList) { [void](Disable-BastionService -Name $s) }
+            # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
+            [void](Disable-BastionGameDvrOverlay)
+        } else {
+            Write-BastionUndoSaveBlocked -Section "Xbox and gaming services"
         }
-        # Games still open ms-gamingoverlay when Game DVR is on but Game Bar was removed/disabled.
-        [void](Disable-BastionGameDvrOverlay)
     }
 
     if ($script:Sections["LSAProtection"]) {
@@ -1407,6 +1591,7 @@ function Invoke-ApplyHardening {
     # VPN may still override while connected. Undo: Restore-BastionDnsFromSnapshot.
     if ($script:Sections["DNS"] -and $script:DnsProviderId -ne "None") {
         $prov = Get-BastionDnsProvider
+        $dnsChanged = $false
         Write-Host ("  [DNS] {0}" -f $prov.DisplayName) -ForegroundColor Cyan
         if (-not $prov.Primary) {
             Write-Status "No DNS provider selected; leaving adapters unchanged" "Already"
@@ -1427,6 +1612,11 @@ function Invoke-ApplyHardening {
                 if ($needSnap -and -not $undoTrack.DnsSnapshot) {
                     $undoTrack.DnsSnapshot = Get-BastionDnsSnapshot
                     Write-Status ("Captured DNS snapshot for {0} eligible adapter(s) (stored encrypted)" -f @($undoTrack.DnsSnapshot.Adapters).Count) "Applied"
+                    # Saved before any adapter changes (review 2, S5). Not saved: no adapter is changed.
+                    if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+                        Write-BastionUndoSaveBlocked -Section "DNS"
+                        $adapters = @()
+                    }
                 }
             }
             foreach ($a in $adapters) {
@@ -1442,6 +1632,7 @@ function Invoke-ApplyHardening {
                         }
                     } else {
                         Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $servers -ErrorAction Stop
+                        $dnsChanged = $true
                         $dohN = Enable-BastionDnsOverHttpsForAdapter -InterfaceGuid $guid -Servers $servers
                         if ($dohN -gt 0) {
                             Write-Status ("{0} -> {1} (IPs set; DoH enabled for {2} server(s))" -f $a.Name, $prov.DisplayName, $dohN) "Applied"
@@ -1454,8 +1645,15 @@ function Invoke-ApplyHardening {
                 }
             }
             try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch {}
-            Write-Host "  DNS/DoH were applied during this run. Re-open Settings if the Encrypted badge was already on screen." -ForegroundColor DarkGray
-            Write-Host "  Bastion DPAPI snapshot encryption is separate (undo file on disk)." -ForegroundColor DarkGray
+            # Review 5: said only when an adapter's DNS was really changed in this run.
+            if ($dnsChanged) {
+                Write-Host "  DNS/DoH were applied during this run. Re-open Settings if the Encrypted badge was already on screen." -ForegroundColor DarkGray
+                Write-Host "  Bastion DPAPI snapshot encryption is separate (undo file on disk)." -ForegroundColor DarkGray
+            }
+        }
+        # The DNS snapshot was saved before any adapter changed; this only refreshes the record.
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+            Write-Log "Apply: the undo record could not be saved again after DNS (it was saved before DNS changed)" -Level Warning -NoConsole
         }
     }
 
@@ -1468,7 +1666,14 @@ function Invoke-ApplyHardening {
                 ServiceStartType   = $prior.ServiceStartType
                 ServiceStatus      = $prior.ServiceStatus
             }
-            if ($prior.SystemLabel -eq "DENIED" -and $prior.ServiceStartType -ne "Automatic") {
+            # Saved before Remote Desktop changes (review 2, S5). If the change then fails, Undo
+            # puts back these same values, which changes nothing.
+            $undoTrack.RdpHostLocked = $true
+            if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+                $undoTrack.RdpHostLocked = $false
+                $undoTrack.RdpHostPrior = $null
+                Write-BastionUndoSaveBlocked -Section "Remote Desktop lock"
+            } elseif ($prior.SystemLabel -eq "DENIED" -and $prior.ServiceStartType -ne "Automatic") {
                 Write-Status "System RDP already denied / TermService not Automatic" "Already"
                 $undoTrack.RdpHostLocked = $true
             } else {
@@ -1478,14 +1683,23 @@ function Invoke-ApplyHardening {
                 try {
                     Stop-Service -Name TermService -Force -ErrorAction SilentlyContinue
                     Set-Service -Name TermService -StartupType Manual -ErrorAction Stop
-                    Write-Status "TermService: stopped and Manual" "Applied"
+                    # VM finding 5: report the state Windows really shows now, not "stopped" unchecked
+                    # (Windows, or a virtual machine's remote console, may start it again at once).
+                    $after = Get-BastionRemoteDesktopSystemStatus
+                    Write-Status (Get-BastionTermServiceLockText -Status $after.ServiceStatus -StartType $after.ServiceStartType) "Applied"
                 } catch {
-                    Write-Status ("TermService: {0}" -f $_.Exception.Message) "Warn"
+                    Write-Log ("TermService could not be set to Manual: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+                    Write-Status "Remote Desktop Services: Bastion could not set it to Manual. Remote Desktop itself stays off (fDenyTSConnections=1). Details for support are in the Bastion log." "Warn"
                 }
                 $undoTrack.RdpHostLocked = $true
             }
         } catch {
             Write-Status ("RdpHostLock failed: {0}" -f $_.Exception.Message) "Failed"
+        }
+        # Saved before Remote Desktop changed; this only refreshes the record (review 5: the
+        # result is used, so no stray True is printed).
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services $disabledServices)) {
+            Write-Log "Apply: the undo record could not be saved again after the Remote Desktop lock (it was saved before it changed)" -Level Warning -NoConsole
         }
     }
 
@@ -1698,13 +1912,16 @@ function Invoke-ApplyHardening {
                         if ($check.Ok) {
                             $loc = Join-Path $check.Path $appName
                             try {
-                                if (-not (Test-Path -LiteralPath $check.Path)) {
-                                    New-Item -ItemType Directory -Path $check.Path -Force -ErrorAction Stop | Out-Null
-                                }
+                                # Creates what is missing with protected permissions, then checks
+                                # the whole path again right before the install (16.0.2 review 3:
+                                # no "does it exist" test followed by a separate create).
+                                New-BastionInstallRootFolder -Path $check.Path
                             } catch {
-                                Write-Status ("Could not create {0}; using default location" -f $check.Path) "Warn"
+                                Write-Status ("{0} uses its default location, because {1}." -f $appName, $_.Exception.Message) "Warn"
                                 $loc = $null
                             }
+                        } else {
+                            Write-Status ("{0} uses its default location: the saved install folder {1} is not allowed ({2})." -f $appName, $root, $check.Reason) "Warn"
                         }
                     }
                     if (Install-BastionCatalogApp -AppName $appName -LocationPath $loc) {
@@ -1718,7 +1935,12 @@ function Invoke-ApplyHardening {
     }
 
     $undoTrack.DisabledServices = @($disabledServices)
-    Save-UndoData $undoTrack
+    $finalSaved = @(Save-UndoData $undoTrack)
+    if (-not ($finalSaved.Count -gt 0 -and $finalSaved[-1] -eq $true)) {
+        # Every part that changed something already saved its record before changing it, so
+        # Undo still knows those. Only this last summary save (programs list, sections) failed.
+        Write-Status "The final save of the undo record did not work. The parts above that changed something saved their undo record first, so Undo can still put them back; the list of programs installed in this run may be missing from it." "Warn"
+    }
     Save-BastionConfig
 
     Write-Host ""
@@ -1727,7 +1949,7 @@ function Invoke-ApplyHardening {
         $script:Stats.AlreadyConfigured, $script:Stats.Applied, $script:Stats.Failed, $script:Stats.ProgramsInstalled)
     if ($script:ApplyFailures.Count -gt 0) {
         Write-Host "  Failures:" -ForegroundColor Red
-        foreach ($f in $script:ApplyFailures) { Write-Host ("    - {0}" -f $f) -ForegroundColor Red }
+        foreach ($f in @(Get-BastionGroupedFailureLines -Messages $script:ApplyFailures)) { Write-Host ("    - {0}" -f $f) -ForegroundColor Red }
     }
     Write-Log ("Apply finished Applied={0} Failed={1}" -f $script:Stats.Applied, $script:Stats.Failed)
     Write-Host "  Reboot recommended if LSA or optional features changed." -ForegroundColor Yellow

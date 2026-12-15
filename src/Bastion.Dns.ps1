@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Dns.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Preferred DNS provider catalog, per-interface DoH (DohFlags=17 + template), apply/restore of DNS. Snapshot is DPAPI-protected in undo.
 # Called by: DNS menu, Apply DNS section, Recovery restore prior DNS.
 # Calls: Config Protect-BastionBlob. Windows DNS client APIs / registry.
@@ -448,10 +448,16 @@ function Restore-BastionDnsFromSnapshot {
       Honesty:
         Missing adapters are skipped with Warn. Classic-only restore if no DoH template.
         Settings Encrypted badge may need Settings reopened.
+
+      Return:
+        [bool] any adapter restored. With -PassThru (Undo): @{ Restored = [int];
+        Failed = @(@{ Name; Error; Row }) } so Undo can count, list and keep the failures.
     #>
-    param($Snapshot)
+    param($Snapshot, [switch]$PassThru)
+    $failedRows = [System.Collections.Generic.List[object]]::new()
     if ($null -eq $Snapshot) {
         Write-Status "No DNS snapshot available to restore" "Warn"
+        if ($PassThru) { return @{ Restored = 0; Failed = @() } }
         return $false
     }
     $list = @()
@@ -460,6 +466,7 @@ function Restore-BastionDnsFromSnapshot {
     } catch {}
     if ($list.Count -eq 0) {
         Write-Status "DNS snapshot is empty" "Warn"
+        if ($PassThru) { return @{ Restored = 0; Failed = @() } }
         return $false
     }
     $now = @(Get-BastionDnsAdapters)
@@ -509,6 +516,7 @@ function Restore-BastionDnsFromSnapshot {
             $n++
         } catch {
             Write-Status ("DNS restore failed on {0}: {1}" -f $match.Name, $_.Exception.Message) "Failed"
+            [void]$failedRows.Add(@{ Name = [string]$match.Name; Error = [string]$_.Exception.Message; Row = $row })
         }
     }
     try { Clear-DnsClientCache -ErrorAction SilentlyContinue } catch {}
@@ -520,6 +528,7 @@ function Restore-BastionDnsFromSnapshot {
         Write-Host "  No adapters were restored (renamed/removed since snapshot, or snapshot empty)." -ForegroundColor Yellow
     }
     Write-Log ("Restore-BastionDnsFromSnapshot restored={0}" -f $n) -NoConsole
+    if ($PassThru) { return @{ Restored = $n; Failed = @($failedRows) } }
     return ($n -gt 0)
 }
 
@@ -633,16 +642,35 @@ function Invoke-BastionDnsSectionApply {
         return $false
     }
 
+    # Before anything changes (and before YES): Bastion must be able to record the old DNS.
+    # An older record is set aside only after YES (16.0.2 review 3); cancel leaves it as it was.
+    Start-BastionOlderRecordSession
+    $ready = Test-BastionApplyUndoReady -Defer
+    if (-not $ready.Ok) {
+        Stop-BastionOlderRecordSession
+        Write-Host ("  {0}" -f ($ready.Message -replace '^Apply did not start\.', 'DNS Apply did not start.')) -ForegroundColor Red
+        return $false
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
+
     if (-not $SkipRestorePrompt) {
         if (-not (Confirm-RestorePointBeforeApply -ActionLabel "DNS Apply")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  DNS Apply cancelled." -ForegroundColor Yellow
             return $false
         }
         if (-not (Read-ConfirmYes -Prompt "  Type YES to set adapter DNS to the selected provider now")) {
+            Stop-BastionOlderRecordSession
             Write-Host "  Cancelled." -ForegroundColor Yellow
             return $false
         }
     }
+    $setAside = Complete-BastionOlderRecordSession
+    if (-not $setAside.Ok) {
+        Write-Host ("  DNS Apply did not start. {0}" -f $setAside.Message) -ForegroundColor Red
+        return $false
+    }
+    if ($setAside.Message) { Write-Status $setAside.Message "Info" }
 
     $undoTrack = @{
         Timestamp       = Get-Date -Format "yyyy-MM-dd HH:mm"
@@ -676,6 +704,14 @@ function Invoke-BastionDnsSectionApply {
     if ($needSnap) {
         $undoTrack.DnsSnapshot = Get-BastionDnsSnapshot
         Write-Status ("Captured DNS snapshot for {0} eligible adapter(s) (stored DPAPI-encrypted on save)" -f @($undoTrack.DnsSnapshot.Adapters).Count) "Applied"
+        # Saved before any adapter changes (16.0.2 review 2, S5). Save-UndoData merges with the
+        # record from an earlier Apply, so its other parts stay. A copy, because the save
+        # encrypts and removes DnsSnapshot from the hashtable it gets.
+        if (-not (Save-BastionApplyUndoProgress -Track $undoTrack -Services @())) {
+            # Fail closed (16.0.2 review 3): no adapter is changed when Undo could not put it back.
+            Write-BastionUndoSaveBlocked -Section "DNS"
+            return
+        }
     }
 
     $changed = 0
@@ -716,9 +752,10 @@ function Invoke-BastionDnsSectionApply {
                     $undoTrack.RdpHostLocked = $true
                     if ($prior.RdpHostPriorProtected) {
                         $undoTrack.RdpHostPriorProtected = $prior.RdpHostPriorProtected
-                    } elseif ($prior.RdpHostPrior) {
-                        $undoTrack.RdpHostPrior = $prior.RdpHostPrior
                     }
+                    # A plaintext RdpHostPrior (intermediate builds) is untrusted: it is never
+                    # passed on, so Save-UndoData can never wrap it into the protected record
+                    # (16.0.2 review 4).
                 }
                 if ($prior.SectionsRun) {
                     $sr = [System.Collections.Generic.List[string]]::new()

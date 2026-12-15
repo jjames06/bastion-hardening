@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # CODEMAP FILE: tools/pack-release.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Build dist/bastion-hardening-v<Version>.zip with src, bat, licence, docs/wiki, CHANGELOG. Verify the staged MANIFEST.
 # Called by: Operator for GitHub release assets.
 # Calls: New-BastionSourceManifest, System.IO.Compression (forward-slash entry names per ZIP APPNOTE 4.4.17).
@@ -14,7 +14,7 @@
 .DESCRIPTION
   Layout inside the zip:
 
-    bastion-hardening-v16.0.1/
+    bastion-hardening-v16.0.2/
       Bastion-Hardening.bat
       Bastion-Hardening.ps1
       tools-elevate-self.ps1
@@ -30,7 +30,7 @@
   together (not loose files at the extract root).
 
 .PARAMETER Version
-  Version label without leading v (e.g. 16.0.1). Default: BASTION_RELEASE_VERSION env, else
+  Version label without leading v (e.g. 16.0.2). Default: BASTION_RELEASE_VERSION env, else
   ScriptVersion read from src/Bastion.Init.ps1 (so the zip name can never drift from the program).
 
 .PARAMETER OutputDir
@@ -41,6 +41,15 @@
 
 .PARAMETER SkipSmokeLoad
   Skip the elevated smoke load of the staged copy (only for non-elevated dry packs; never publish such a zip).
+
+.NOTES
+  Reproducible zip (review 3): entries are added in ordinal (culture-independent) path order,
+  every entry gets the same timestamp (SOURCE_DATE_EPOCH seconds if set, which the release
+  workflow sets to the tagged commit's time; otherwise 2000-01-01 00:00 UTC) and no file
+  attributes. Two packs of the same checkout on the same PowerShell edition give the same
+  bytes. Across editions (Windows PowerShell 5.1 vs PowerShell 7) the compressed bytes can
+  differ, because .NET Framework and .NET use different deflate code; the files inside are
+  identical either way. The release workflow always packs with Windows PowerShell 5.1.
 
 .EXAMPLE
   pwsh -File tools/pack-release.ps1
@@ -212,9 +221,21 @@ try {
   # (Get-ChildItem returns long paths while %TEMP% can be an 8.3 short path such
   # as C:\Users\RUNNER~1\..., which made entry names start with stray characters.)
   $stageFull = $StageRoot.TrimEnd('\') + '\'
-  $files = [System.IO.Directory]::GetFiles($StageDir, '*', [System.IO.SearchOption]::AllDirectories) |
-    Sort-Object |
-    ForEach-Object { [PSCustomObject]@{ FullName = $_ } }
+  # Ordinal order (not the PC's language rules), so every pack lists files the same way.
+  [string[]]$fileNames = [System.IO.Directory]::GetFiles($StageDir, '*', [System.IO.SearchOption]::AllDirectories)
+  [System.Array]::Sort($fileNames, [System.StringComparer]::Ordinal)
+  $files = $fileNames | ForEach-Object { [PSCustomObject]@{ FullName = $_ } }
+  # One fixed time for every entry (see .NOTES), so the zip does not depend on when it was built.
+  $entryTime = New-Object System.DateTimeOffset(2000, 1, 1, 0, 0, 0, ([System.TimeSpan]::Zero))
+  if ($env:SOURCE_DATE_EPOCH) {
+    $epoch = [int64]0
+    if (-not [int64]::TryParse($env:SOURCE_DATE_EPOCH, [ref]$epoch) -or $epoch -lt 315532800) {
+      throw "SOURCE_DATE_EPOCH must be whole seconds since 1970, from 1980 on (zip dates start in 1980)."
+    }
+    $entryTime = [System.DateTimeOffset]::FromUnixTimeSeconds($epoch)
+  }
+  # Zip times have no time zone: write the UTC clock time so the result is the same on every PC.
+  $entryTime = New-Object System.DateTimeOffset($entryTime.UtcDateTime.Ticks, ([System.TimeSpan]::Zero))
   foreach ($f in $files) {
     if (-not $f.FullName.StartsWith($stageFull, [StringComparison]::OrdinalIgnoreCase)) {
       throw "Staged file outside the stage root: $($f.FullName)"
@@ -226,7 +247,17 @@ try {
     try {
       foreach ($f in $files) {
         $entryName = $f.FullName.Substring($stageFull.Length).Replace('\', '/')
-        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $f.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+        # CreateEntry (not CreateEntryFromFile): no file attributes or file times leak into the zip.
+        $entry = $archive.CreateEntry($entryName, [System.IO.Compression.CompressionLevel]::Optimal)
+        $entry.LastWriteTime = $entryTime
+        $in = [System.IO.File]::OpenRead($f.FullName)
+        try {
+          $out = $entry.Open()
+          try { $in.CopyTo($out) } finally { $out.Dispose() }
+        }
+        finally {
+          $in.Dispose()
+        }
       }
     }
     finally {

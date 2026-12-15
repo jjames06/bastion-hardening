@@ -1,5 +1,5 @@
 ﻿# CODEMAP FILE: tools/publish-wiki.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Sync docs/wiki to the GitHub wiki remote.
 # Called by: Operator after handbook edits.
 # Calls: git.

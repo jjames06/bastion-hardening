@@ -47,7 +47,7 @@ If a launch fails after hardening, the cause is almost always **launcher / eleva
 ## Runtime layout
 
 ```
-bastion-hardening-v16.0.1\   (folder name matches the release tag)
+bastion-hardening-v16.0.2\   (folder name matches the release tag)
   Bastion-Hardening.bat      # UAC launcher; High-IL whoami check; goto-safe; calls helpers
   tools-elevate-self.ps1     # UAC re-launch helper (avoids nested parentheses in cmd)
   tools-run-bootstrap.ps1    # Unblock-File + Process Bypass + & Bastion-Hardening.ps1
@@ -147,7 +147,7 @@ Bootstrap (`Bastion-Hardening.ps1`) always:
 | CVE undo items | Same DPAPI helper (`ItemsProtected`); ACL SYSTEM+Administrators | Same residual risk as LastApply blobs |
 | `Bastion-Config.json` (preferences, custom paths) | Not secret; **ACL SYSTEM+Administrators** on save to reduce casual local reads | Admin/same elevated identity can read; not a credential store |
 | Session / browser-state JSON | Live detection snapshots; file ACL + directory ACL on Bastion-owned folders | Not a vault; ACL reduces casual local reads |
-| Data directory (leaf `Bastion`) | Directory ACL SYSTEM+Administrators with inheritance | Never applied to legacy flat `C:\Temp` |
+| Data folder `%ProgramData%\Bastion` | Created with SYSTEM+Administrators only (security descriptor given at creation), checked with every parent (no links, trusted owners, no other writers) before each use; one Bastion window at a time (named mutex) | An unsafe existing folder is moved aside, never relocked and adopted; older folders are read once, file by file |
 | Browser enterprise policies | Written outside Bastion data dir when you use menu 6 | Standard Windows policy visibility |
 
 **Out of scope for Bastion crypto:** protecting against a hostile Administrator on the same box, kernel malware, or offline disk theft without full-disk encryption (BitLocker is the right control there).
@@ -162,7 +162,7 @@ Elevated:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Bastion-Hardening.ps1 -BastionSmokeLoadOnly
 ```
 
-Expected: `Bastion smoke load OK v16.0.1 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
+Expected: `Bastion smoke load OK v16.0.2 (commands verified)` (version string follows `ScriptVersion`) and exit 0. After load, commands such as `Show-MainMenu` must exist in the runspace (script-scope dot-source + explicit command probe).
 
 Bat path smoke (elevated host, LanmanServer may be stopped/disabled):
 
@@ -174,13 +174,14 @@ Expected: "Elevated console ready", then main menu (or use `tools-run-bootstrap.
 
 ## Version
 
-Product-facing version is **16.0.1**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
+Product-facing version is **16.0.2**. The single source of truth is `$script:Config.ScriptVersion` in `Bastion.Init.ps1`; `tools/pack-release.ps1` reads it and refuses a mismatched `-Version`. Also shown in the bootstrap header, README, SECURITY supported table and `CHANGELOG.md`. Always start with the `.bat`, never the `.ps1` alone.
 
-Release rules (from 16.0.1):
+Release rules (from 16.0.2):
 
 1. Any change that ships to users gets a new version number and a `CHANGELOG.md` entry in the same pull request.
 2. A published release zip is **never** replaced. Fix forward with a new version.
 3. Pack elevated with `tools/pack-release.ps1`, upload the zip plus `SHA256SUMS.txt`, then update the matching "What's new" notes on the official site in the same release window.
+   The zip is reproducible (same bytes from the same commit) only when it is packed with **Windows PowerShell 5.1**, which the release workflow uses. PowerShell 7 compresses with different .NET deflate code, so its zip has the same files inside but different bytes and a different SHA256. Always compare hashes of zips packed with 5.1.
 
 **Public site note:** Official site download and GitHub **Latest** follow the last published zip. This tree is modular (plain-text `src\`, MANIFEST integrity; source never encrypted).
 

@@ -1,0 +1,189 @@
+# CODEMAP FILE: .github/workflows/release.yml
+# Product: Bastion Hardening Framework - selective Windows 10/11 hardening
+# Role: Build a release candidate from a version tag and put it on a DRAFT GitHub release.
+#       It never publishes: a person reviews the draft, the customer changelog and the website
+#       "What's new" first, then publishes by hand.
+# Trigger: only a pushed tag named v* (for example v16.0.2). Nothing else runs this workflow.
+#          The version job accepts only v<major>.<minor>.<patch> in ASCII digits that equals
+#          ScriptVersion (tools/Test-BastionReleaseTag.ps1); release candidates (-rc) are not supported.
+# Checks: the tag matches ScriptVersion in src/Bastion.Init.ps1; the full test suite (pure and
+#         System, on Windows PowerShell 5.1 and PowerShell 7, on disposable runners); lint;
+#         MANIFEST on the checkout; then the real packer, SHA256SUMS.txt, and a check that the
+#         zip's src matches the MANIFEST.
+# Safety: actions pinned by full commit SHA; read-only token except the one job that creates
+#         the draft (contents: write). It refuses to touch a release that already exists for the
+#         tag (draft or published), so a published file is never replaced and an existing draft
+#         (for example v16.0.1) is never changed or deleted.
+# Map: docs/CODEMAP.md, docs/TESTING.md.
+name: Release (draft only)
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Tag matches the program version
+    runs-on: windows-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with ScriptVersion
+        id: v
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = Select-String -LiteralPath src/Bastion.Init.ps1 -Pattern '^\s*ScriptVersion\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "Could not read ScriptVersion from src/Bastion.Init.ps1" }
+          $code = $m.Matches[0].Groups[1].Value
+          # Review 4 (L1): exactly v<major>.<minor>.<patch> in ASCII digits ([0-9] only; the regex
+          # digit class also matches other scripts' digits), equal to ScriptVersion byte for byte.
+          # No -rc suffix.
+          $version = & ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]$env:TAG) -ScriptVersion ([string]$code)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Tag $($env:TAG) matches ScriptVersion $code"
+
+  test:
+    name: Full test suite (${{ matrix.shell }})
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Pester 6.3.0 (pinned)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+          Install-Module -Name Pester -RequiredVersion 6.3.0 -Repository PSGallery -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+
+      - name: Run all tests (pure + System, disposable runner)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module Pester -RequiredVersion 6.3.0
+          $results = Join-Path $env:RUNNER_TEMP 'pester-${{ matrix.shell }}.xml'
+          & .\tests\Invoke-BastionTests.ps1 -ResultPath $results
+          if ($LASTEXITCODE -ne 0) { throw "Pester failed (exit $LASTEXITCODE). Nothing was built." }
+
+  lint:
+    name: PSScriptAnalyzer
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint (fail on any Error)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Repository PSGallery -Scope CurrentUser -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
+          & ./tools/Invoke-BastionLint.ps1
+          if ($LASTEXITCODE -ne 0) { throw "PSScriptAnalyzer found Error-level issues. Nothing was built." }
+
+  draft:
+    name: Build the zip and upload it to a draft release
+    needs: [version, test, lint]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: MANIFEST matches the checked-out sources
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tools\Test-BastionManifest.ps1 -SrcDir (Join-Path $PWD 'src')
+
+      - name: Refuse when a release for this tag already exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # Never replace a published file, and never change an existing draft: fix forward with a new version.
+          $ErrorActionPreference = 'Continue'
+          $json = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json isDraft,name 2>$null
+          if ($LASTEXITCODE -eq 0 -and $json) {
+            throw "A release for $($env:TAG) already exists ($json). This workflow does not change it. Use a new version number."
+          }
+          exit 0
+
+      - name: Pack the zip (Windows PowerShell 5.1, fixed timestamps)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Same input, same bytes: every zip entry gets the tagged commit's time.
+          $env:SOURCE_DATE_EPOCH = (git log -1 --format=%ct HEAD).Trim()
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          & .\tools\pack-release.ps1 -OutputDir $dist -SkipManifestRegen
+          $zip = Get-ChildItem -LiteralPath $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
+          if (-not $zip) { throw "No zip produced" }
+          if (-not [string]::Equals($zip.Name, ('bastion-hardening-v{0}.zip' -f '${{ needs.version.outputs.version }}'), [StringComparison]::Ordinal)) { throw "Unexpected zip name $($zip.Name)" }
+
+      - name: Check the zip's src against its MANIFEST, write SHA256SUMS.txt
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          $zip = Get-ChildItem -LiteralPath $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
+          $x = Join-Path $env:RUNNER_TEMP 'unzipped'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $x
+          $folder = Get-ChildItem -LiteralPath $x -Directory | Select-Object -First 1
+          & .\tools\Test-BastionManifest.ps1 -SrcDir (Join-Path $folder.FullName 'src')
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          # sha256sum format: hash, two spaces, file name. LF line ending, no byte order mark.
+          [System.IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ("{0}  {1}`n" -f $hash, $zip.Name), (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host ("SHA256 {0}  {1}" -f $hash, $zip.Name)
+
+      - name: Create the DRAFT release and upload (never published here)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $env:RUNNER_TEMP 'dist'
+          $zip = Get-ChildItem -LiteralPath $dist -Filter 'bastion-hardening-v*.zip' | Select-Object -First 1
+          $sums = Join-Path $dist 'SHA256SUMS.txt'
+          $notes = "Draft built by the release workflow from $($env:TAG) ($($env:GITHUB_SHA)). Not published. Before publishing: check the customer changelog (CHANGELOG.md) and the website What's new, then publish by hand."
+          gh release create $env:TAG $zip.FullName $sums --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Bastion $($env:TAG)" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "Creating the draft release failed (exit $LASTEXITCODE)" }
+          $state = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft
+          if (-not [string]::Equals(([string]$state).Trim(), 'true', [StringComparison]::Ordinal)) { throw "The release for $($env:TAG) is not a draft. Stop and check it by hand." }
+          Write-Host "Draft release created for $($env:TAG). Review it, then publish by hand."

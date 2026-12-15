@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Menus.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Interactive UI. Most menus save preferences only. Windows changes when Apply (8) or the documented NOW paths run (browsers, uninstall, DNS A, Recovery).
 # Called by: Load order last. Bootstrap calls the main loop after all modules exist.
 # Calls: Read-MenuChoice, Save-BastionConfig, domain modules.
@@ -1200,9 +1200,9 @@ function Show-Help {
         "## Recovery design (option 9) - modular, not bloated",
         "Main menu still has a single Recovery entry. Inside are seven hubs with live status and targeted reverse. Prefer a hub over full Undo when you know what broke.",
         "## Recovery hubs",
-        "1 Undo last hardening - services, firewall groups, encrypted DNS snapshot (when present), and RDP host prior (when RdpHostLock was applied). Partial by design.",
+        "1 Undo last hardening - services, firewall groups, encrypted DNS snapshot (when present), and the Remote Desktop Services start type (when RdpHostLock was applied; Remote Desktop itself stays off). Partial by design.",
         "2 Services - Print Spooler, HighRiskServices stack (file share, UPnP, Remote Registry, ...), Xbox services. Enable one, all present, or re-disable Bastion-style.",
-        "3 Network - Remote access (RDP/Assistance/WinRM + optional fDenyTSConnections/TermService), LAN/discovery, DNS reset to DHCP, restore prior DNS from last Apply snapshot (encrypted).",
+        "3 Network - Remote access (RDP/Assistance/WinRM: lock, or open Windows' own setting; Bastion never turns them on itself), LAN/discovery (turns on only the rules Windows turns on by default), DNS reset to DHCP, restore prior DNS from last Apply snapshot (encrypted).",
         "4 Browser policies - same as main menu 6 for installed Firefox/Chrome/Brave. Default reverts that browser (best-effort).",
         "5 Apps and UI - Copilot/M365 tools, Widgets/Suggestions restore, Game Bar / ms-gamingoverlay silence or reverse.",
         "6 Security mitigations - StrictHandle (disable / refresh exceptions / re-enable), Defender NP/CFA, Defender updates/disk (signature age, TEMP fill files, optional daily health task), policies/tasks (DO, PowerShell logging, LSA, CEIP tasks).",
@@ -1221,9 +1221,9 @@ function Show-Help {
         "Full advisories: https://www.operationlockedin.com/bastion/cve-checks/advisories",
         "Phone-friendly reverse steps: https://www.operationlockedin.com/bastion/help#cve-checks",
         "## Honesty rules shared by hubs",
-        "Status is live from Windows. Enabling services or OPEN firewall groups increases attack surface; LOCKED/DISABLED is the safer default after harden.",
+        "Status is live from Windows. Enabling services or opening firewall groups increases attack surface; LOCKED/DISABLED is the safer default after harden.",
         "Firewall hubs only toggle named groups (not profile Inbound=Block). DNS: option 3 = DHCP; option 4 = restore snapshot when available. Menu D intent may re-apply on next DNS Apply. VPN may override DNS.",
-        "RDP triad: firewall Remote Desktop group + system fDenyTSConnections + TermService. Optional section RdpHostLock denies the host switch on Apply (off by default). Windows Home may not host RDP like Pro.",
+        "Remote access: Bastion locks or denies; to turn Remote Desktop or Remote Assistance on, the hub opens Windows' own setting so Windows turns on only what it needs; WinRM gets plain steps (winrm quickconfig). Optional section RdpHostLock denies the host switch on Apply (off by default). Windows Home may not host RDP like Pro.",
         "LanHygiene (opt-in, off by default): workstation LLMNR/WPAD/mDNS/NetBIOS and NIC power-save. It does not flash ISP modems. Recovery > 3 option 6 fingerprints the live default gateway; CPE commands run only if that GUI matches a known family.",
         "StrictHandle: WoW retail and Classic Era are documented examples (now auto-excepted when Wow.exe / WowClassic.exe are found). Installing Classic after Apply needs Recovery > 6 > refresh. Other programs may break with no exception until reported and we ship one. Disable system StrictHandle + reboot, report, wait for update, then re-enable.",
         "Softening Defender reduces blocking strength. Appx bloat and OneDrive are not reinstallable here - System Restore or vendor installers.",
@@ -1236,10 +1236,9 @@ function Show-Help {
 
     $r = Show-HelpPage -Title "HELP 12/13 - FILES AND LOGS" -Page 12 -Total $total -Lines @(
         ("## Directory (this session): {0}" -f $script:Config.LogDirectory),
-        "Created automatically on first elevated launch. Prefer durable paths over wipeable temp.",
-        "When the folder name is Bastion (C:\\Temp\\Bastion, ProgramData\\Bastion, ...), Bastion sets a SYSTEM + Administrators directory ACL with inheritance so logs and JSON are not world-readable. Legacy flat C:\\Temp is never ACL'd as a whole.",
-        "Resolve order for existing state: C:\Temp\Bastion, legacy C:\Temp, %ProgramData%\Bastion, %LOCALAPPDATA%\Bastion, then %TEMP%\Bastion (last).",
-        "New installs prefer C:\Temp\Bastion, then ProgramData, then LocalAppData, then legacy flat C:\Temp. %TEMP%\Bastion is last-resort only.",
+        "16.0.2: Bastion keeps everything in %ProgramData%\\Bastion (normally C:\\ProgramData\\Bastion). Only SYSTEM and Administrators can open or change it.",
+        "Bastion creates the folder with those permissions and checks it, and every folder above it, before each use: no links, owned by Administrators or SYSTEM, nobody else can rename or change it. A folder that fails is never used: Bastion renames it to Bastion.untrusted-<date> (kept for support), makes a new one and tells you. If it cannot, Bastion stops before changing anything.",
+        "Older versions used C:\\Temp\\Bastion, the flat C:\\Temp, %LOCALAPPDATA%\\Bastion or %TEMP%\\Bastion. On first start, 16.0.2 copies your Bastion files from there once, one file at a time, and only files that only administrators could change. Files that fail are left there and not used; for those settings use System Restore. The old folders are not deleted.",
         "Bastion-Config.json - section toggles, selected apps, install roots, per-browser wanted modes and ECH Yes/No flags, DNS provider, optional WowInstallRoots and StrictHandleExceptionPaths for custom game paths (seeded on first run; ECH defaults off).",
         "Bastion-Session.json - rewritten every launch: live browser posture vs wanted modes; proves the store is real. Not Apply history.",
         "Bastion-BrowserPolicies-State.json - wanted + live browser modes, ECH live/wanted, last policy change summary.",
@@ -1397,6 +1396,8 @@ function Reset-ToDefaults {
     $script:SelectedApps.Clear()
     $script:GlobalInstallRoot = $null
     $script:ProgramInstallRoots = @{}
+    $script:KeptGlobalInstallRoot = $null
+    $script:KeptInstallRoots = @{}
     $script:BrowserPolicyMode = "Default"
     foreach ($k in @($script:BrowserPolicyModes.Keys)) { $script:BrowserPolicyModes[$k] = "Default" }
     # ECH wanted flags always false after reset (never default on).

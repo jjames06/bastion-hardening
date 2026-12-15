@@ -1,0 +1,47 @@
+{
+    "Timestamp":  "2026-12-01 10:15",
+    "ScriptVersion":  "16.0.1",
+    "SectionsRun":  [
+                        "Firewall",
+                        "HighRiskServices",
+                        "DNS",
+                        "RdpHostLock"
+                    ],
+    "DisabledServices":  [
+                             {
+                                 "Name":  "LanmanServer",
+                                 "Original":  "Automatic"
+                             },
+                             {
+                                 "Name":  "RemoteRegistry",
+                                 "Original":  "Manual"
+                             },
+                             {
+                                 "Name":  "Spooler",
+                                 "Original":  "Automatic"
+                             }
+                         ],
+    "FirewallGroups":  [
+                           "Remote Desktop",
+                           "Network Discovery"
+                       ],
+    "ProgramsInstalledList":  [
+
+                              ],
+    "BrowserPolicyMode":  "Default",
+    "BrowserPolicyModes":  {
+                               "Firefox":  "Default",
+                               "Chrome":  "Default",
+                               "Brave":  "Default"
+                           },
+    "BrowserEchLocks":  {
+                            "Firefox":  false,
+                            "Chrome":  false,
+                            "Brave":  false
+                        },
+    "DnsProviderId":  "Quad9",
+    "HasDnsSnapshot":  true,
+    "RdpHostLocked":  true,
+    "DnsSnapshotProtected":  "__DNS_SNAPSHOT_DPAPI__",
+    "RdpHostPriorProtected":  "__RDP_PRIOR_DPAPI__"
+}

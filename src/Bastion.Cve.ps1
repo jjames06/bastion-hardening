@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Cve.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default.
 # Called by: Menu C, Recovery hub 7, optional Apply CveChecks.
 # Calls: Defender update health from Harden. Windows Update scan start. Registry compensating controls.
@@ -129,17 +129,90 @@ function Set-BastionRegDword {
     return $prior
 }
 
+# -----------------------------------------------------------------------------
+# We never lower security (16.0.2 review 4, owner rule): a CVE revert never puts back a value that
+# leaves the PC less protected than the Windows client default. For those values the revert writes
+# the secure Windows default instead (or removes the value where "not set" is the default), and
+# says plainly what it kept and why. Sources (read December 14, 2026): AlwaysInstallElevated,
+# learn.microsoft.com/en-us/windows/win32/msi/alwaysinstallelevated (2025-03-11, "not set" means
+# no elevation; "Microsoft strongly discourages the use of this setting"); WDigest: Microsoft
+# security advisory 2871997 (learn.microsoft.com, updated 2022-10-14) says Windows 8.1 and later
+# already include the credential protection, but Microsoft does not document what Windows does
+# when UseLogonCredential is missing, so the safer value, 0 (off), is always written; Point and Print,
+# KB5005652 (RestrictDriverInstallationToAdministrators: administrator required when not present,
+# default 1 since August 10, 2021) and KB5005010 (NoWarningNoElevationOnInstall 0 or not defined
+# is the default). RDP-Tcp UserAuthentication (Network Level Authentication): Microsoft publishes
+# no client default, so the safer value, 1 (required), is used.
+# -----------------------------------------------------------------------------
+function Get-BastionCveRestorePlan {
+    <#
+    .SYNOPSIS
+      What a CVE revert writes for one recorded registry value. Pure.
+    .OUTPUTS
+      @{ Action = "Remove" | "Set"; Value = [int64] or $null; Kept = [string] or $null }
+      Kept is set when the recorded value was weaker than the Windows default and Bastion kept
+      the secure value instead (plain words for the customer).
+    #>
+    param([string]$Path, [string]$Name, $Prior)
+    $p = $null
+    if ($null -ne $Prior -and [string]$Prior -ne "") {
+        $n = [int64]0
+        if ([int64]::TryParse([string]$Prior, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) { $p = $n }
+    }
+    $key = ("{0}|{1}" -f $Path, $Name).ToLowerInvariant()
+    $tail = " If you really need the old setting, an administrator can change it in Windows (Registry Editor or Group Policy); we recommend against it."
+    switch -CaseSensitive ($key) {
+        { $_ -in @("hklm:\software\policies\microsoft\windows\installer|alwaysinstallelevated", "hkcu:\software\policies\microsoft\windows\installer|alwaysinstallelevated") } {
+            if ($null -ne $p -and $p -ne 0) {
+                return @{ Action = "Remove"; Value = $null; Kept = ("'Always install with elevated privileges' ({0}) was on before. Bastion left it off (not set, the Windows default), because it lets any program install itself with full administrator rights. Microsoft strongly discourages it.{1}" -f $Path, $tail) }
+            }
+        }
+        "hklm:\system\currentcontrolset\control\securityproviders\wdigest|uselogoncredential" {
+            if ($null -eq $p) {
+                return @{ Action = "Set"; Value = 0; Kept = ("WDigest sign-in caching was not set before. Microsoft does not document what Windows does when it is missing, so Bastion kept it off (0), which keeps Windows passwords out of memory.{0}" -f $tail) }
+            }
+            if ($p -ne 0) {
+                return @{ Action = "Set"; Value = 0; Kept = ("WDigest sign-in caching was on before; it keeps Windows passwords readable in memory. Bastion kept it off (0).{0}" -f $tail) }
+            }
+        }
+        "hklm:\system\currentcontrolset\control\terminal server\winstations\rdp-tcp|userauthentication" {
+            if ($null -eq $p -or $p -eq 0) {
+                $why = $(if ($null -eq $p) { "Windows did not show this setting before" } else { "Remote Desktop did not require Network Level Authentication before" })
+                return @{ Action = "Set"; Value = 1; Kept = ("{0}. Bastion kept Network Level Authentication required (1), so a person must sign in before a Remote Desktop session starts.{1}" -f $why, $tail) }
+            }
+        }
+        "hklm:\software\policies\microsoft\windows nt\printers\pointandprint|restrictdriverinstallationtoadministrators" {
+            if ($null -ne $p -and $p -eq 0) {
+                return @{ Action = "Remove"; Value = $null; Kept = ("Printer driver installs by people who are not administrators were allowed before (PrintNightmare). Bastion kept them for administrators only (not set, the Windows default since August 2021).{0}" -f $tail) }
+            }
+        }
+        "hklm:\software\policies\microsoft\windows nt\printers\pointandprint|nowarningnoelevationoninstall" {
+            if ($null -ne $p -and $p -ne 0) {
+                return @{ Action = "Remove"; Value = $null; Kept = ("Printer drivers could install without a warning or an administrator prompt before. Bastion kept the warning and the prompt (not set, the Windows default).{0}" -f $tail) }
+            }
+        }
+    }
+    if ($null -eq $p) { return @{ Action = "Remove"; Value = $null; Kept = $null } }
+    return @{ Action = "Set"; Value = $p; Kept = $null }
+}
+
 function Restore-BastionRegDword {
     param([string]$Path, [string]$Name, $Prior)
     try {
         if ($null -eq $Prior) {
+            # The value did not exist before. Remove it with errors on, so a removal Windows refuses
+            # is reported as not reverted (16.0.1 and earlier counted it as reverted). Already gone
+            # is the state from before, so that is fine.
             if (Test-Path -LiteralPath $Path) {
-                Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+                $now = Get-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+                if ($null -ne $now) {
+                    Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop
+                }
             }
             return
         }
-        if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
-        New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType DWord -Value ([int]$Prior) -Force | Out-Null
+        if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force -ErrorAction Stop | Out-Null }
+        New-ItemProperty -LiteralPath $Path -Name $Name -PropertyType DWord -Value ([int]$Prior) -Force -ErrorAction Stop | Out-Null
     } catch {
         throw
     }
@@ -153,7 +226,7 @@ function Restore-BastionRegDword {
 function Get-BastionCveUndoPath {
     if ($script:cveUndoFile) { return $script:cveUndoFile }
     $dir = $script:Config.LogDirectory
-    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = "C:\Temp\Bastion" }
+    if ([string]::IsNullOrWhiteSpace($dir)) { $dir = Get-BastionDataRoot }
     return (Join-Path $dir "Bastion-CveUndo.json")
 }
 
@@ -163,14 +236,25 @@ function Save-BastionCveUndo {
         Persist reversible CVE registry/protocol priors. DPAPI-wrap Items like
         LastApply DNS/RDP. Never write plaintext Items if Protect fails.
 
+      Accumulates (16.0.2): items already in the file win over this batch. A later
+        batch over a value Bastion already changed reads Bastion's own value as
+        "prior"; 16.0.1 and earlier then replaced the real prior with it. Reads
+        16.0 plaintext Items and 16.0.1 ItemsProtected; always writes DPAPI only.
+
       Side effects:
         Overwrites Bastion-CveUndo.json only when a blob is produced. On wrap
-        failure, leaves the previous file unchanged (same honesty as Save-UndoData).
+        failure, or when an existing file cannot be decrypted by this Windows user,
+        leaves the previous file unchanged (no plaintext fallback, nothing lost).
+
+      Return:
+        $true when the undo file was written, else $false.
     #>
     param($Batch)
     $path = Get-BastionCveUndoPath
-    $dir = Split-Path -Parent $path
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (-not (Ensure-BastionPaths)) {
+        Write-Status "Bastion's data folder is not ready, so CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." "Warn"
+        return $false
+    }
     $items = @()
     if ($Batch) {
         if ($Batch -is [System.Array]) {
@@ -181,23 +265,204 @@ function Save-BastionCveUndo {
             $items = @($Batch)
         }
     }
-    $itemsJson = ($items | ConvertTo-Json -Depth 8)
+    # A CVE undo file that exists but cannot be read is never treated as "no record": move it
+    # aside first, or leave it untouched and save nothing. The CVE fixes normally did this
+    # already, before anything changed (Test-BastionCveUndoReady).
+    $fileState = Get-BastionJsonFileState -Path $path
+    if ($fileState.State -in @("Unreadable", "Untrusted")) {
+        $problem = Get-BastionRecordProblemText -FileState $fileState
+        $aside = Backup-BastionUnreadableFile -Path $path -Tag $(if ($fileState.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
+        if (-not $aside) {
+            Write-Status ("Bastion's earlier CVE undo record ({0}) {1}, and it could not be moved aside, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path, $problem) "Warn"
+            return $false
+        }
+        Write-Status ("Bastion's earlier CVE undo record {0}. It was moved to {1} for support. CVE undo now covers this run only; for values from before earlier runs, use System Restore." -f $problem, (Split-Path -Leaf $aside)) "Warn"
+    } elseif ($fileState.State -eq "Ok") {
+        $earlier = Get-BastionCveUndo
+        if ($earlier -and $earlier.ItemsProtected -and $null -eq $earlier.Items) {
+            Write-Status ("Bastion's earlier CVE undo record {0}, so it was left unchanged and CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f (Get-BastionCveUndoBlockedText -Record $earlier)) "Warn"
+            return $false
+        }
+        if ($earlier -and $earlier.FromPlaintext) {
+            # Review 4: a 16.0 record in plain text is not trusted for a new protected record. It is
+            # moved aside (kept for support) and the new record starts with this run only.
+            $aside = Backup-BastionUnreadableFile -Path $path -Tag "unprotected"
+            if (-not $aside) {
+                Write-Status ("Bastion's CVE undo record from version 16.0 ({0}) was saved without protection and could not be moved aside, so it was left as it is. CVE undo for this run was NOT saved. Use System Restore to reverse these changes if you need to." -f $path) "Warn"
+                return $false
+            }
+            Write-Status ("Bastion's CVE undo record from version 16.0 was saved without protection, so Bastion does not copy it into the new protected record. It was moved to {0} for support. CVE undo now covers fixes from this run on; for values from before, use System Restore." -f (Split-Path -Leaf $aside)) "Warn"
+        } elseif ($earlier) { $items = @(Merge-BastionCveUndoItems -Earlier @($earlier.Items) -Later @($items)) }
+    }
+    return (Write-BastionCveUndoPayload -Items $items)
+}
+
+function Write-BastionCveUndoPayload {
+    <#
+      Purpose:
+        Write Bastion-CveUndo.json with exactly these items, DPAPI-only, plus the Windows
+        account that can read them (ApplyAccount). No merge: callers decide the items.
+      Return:
+        $true when written; $false (with a message) when DPAPI or the write failed, in which
+        case the previous file is unchanged.
+    #>
+    param([object[]]$Items)
+    $path = Get-BastionCveUndoPath
+    $itemsJson = (@($Items | Where-Object { $_ }) | ConvertTo-Json -Depth 8)
     if ([string]::IsNullOrWhiteSpace($itemsJson)) { $itemsJson = "[]" }
     $blob = $null
     try { $blob = Protect-BastionBlob -PlainText $itemsJson } catch {}
     if (-not $blob) {
         Write-Status "DPAPI wrap for CVE undo failed; leaving previous file unchanged (no plaintext fallback)." "Warn"
-        return
+        return $false
     }
     $payload = [ordered]@{
         Timestamp       = (Get-Date).ToString("o")
         ScriptVersion   = $script:Config.ScriptVersion
+        ApplyAccount    = (Get-BastionCurrentAccountName)
         ItemsProtected  = $blob
     }
-    ($payload | ConvertTo-Json -Depth 8) | Out-File -LiteralPath $path -Encoding utf8 -Force
-    if (Get-Command Set-BastionSensitiveFileAcl -ErrorAction SilentlyContinue) {
-        Set-BastionSensitiveFileAcl -Path $path
+    $hadFile = Test-Path -LiteralPath $path
+    try {
+        # Atomic and locked down: a failed write keeps the earlier record (16.0.2 review 2, S1).
+        Write-BastionRecordFileAtomic -Path $path -Content ($payload | ConvertTo-Json -Depth 8)
+    } catch {
+        $kept = ""
+        if ($hadFile) { $kept = " The earlier CVE undo record was not changed." }
+        Write-Status ("Bastion could not write its CVE undo record ({0}).{1}" -f $_.Exception.Message, $kept) "Warn"
+        return $false
     }
+    return $true
+}
+
+function Get-BastionCveUndoBlockedText {
+    <#
+      Purpose:
+        Finish the sentence "Bastion's CVE undo record ..." for a record this account cannot
+        open: names the account that can (ApplyAccount), says "is damaged" when it is this
+        account's own record, or says either may apply for records from before 16.0.2.
+    #>
+    param($Record)
+    $acct = ""
+    try { $acct = [string]$Record.ApplyAccount } catch {}
+    if ([string]::IsNullOrWhiteSpace($acct)) { return "was saved by another Windows account, or is damaged" }
+    if ($acct -ieq (Get-BastionCurrentAccountName)) { return "is damaged" }
+    return ("can only be read by the Windows account that ran those fixes ({0})" -f $acct)
+}
+
+function Test-BastionCveUndoReady {
+    <#
+      Purpose:
+        Before CVE fixes ask to continue (menu C options 2 and 3, Apply's CveChecks
+        section): make sure their undo record can be saved.
+      Behaviour:
+        Missing or readable by this account -> Ok. Unreadable -> moved aside (kept for
+        support) -> Ok with a message; not movable -> not Ok. Readable only by another
+        account (or damaged) -> not Ok. Not Ok means: change nothing.
+        -Defer: a "set aside" of an older record waits for YES (16.0.2 review 3).
+      Return:
+        @{ Ok = [bool]; Message = [string] or $null }.
+    #>
+    param([switch]$Defer)
+    $path = Get-BastionCveUndoPath
+    $st = Get-BastionJsonFileState -Path $path
+    if ($st.State -eq "Missing") { return @{ Ok = $true; Message = $null } }
+    if ($st.State -in @("Unreadable", "Untrusted")) {
+        $problem = Get-BastionRecordProblemText -FileState $st
+        $aside = Backup-BastionUnreadableFile -Path $path -Tag $(if ($st.State -eq "Untrusted") { "untrusted" } else { "unreadable" })
+        if ($aside) {
+            return @{ Ok = $true; Message = ("Bastion's earlier CVE undo record {0}. It was moved to {1} for support. CVE undo will cover this run only; for values from before earlier runs, use System Restore." -f $problem, (Split-Path -Leaf $aside)) }
+        }
+        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record ({0}) {1}, and it could not be moved aside, so Bastion could not record how to undo new fixes. Move that file out of the folder (for example to your Desktop), then try again." -f $path, $problem) }
+    }
+    $u = Get-BastionCveUndo
+    if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+        $acct = ""
+        try { $acct = [string]$u.ApplyAccount } catch {}
+        $next = if ($acct -and $acct -ine (Get-BastionCurrentAccountName)) { "Sign in as $acct and revert those fixes first (Recovery, main menu 9 > 7), or move" } else { "Move" }
+        return @{ Ok = $false; Message = ("The CVE fixes did not start. Nothing was changed. Bastion's CVE undo record {0}, so Bastion could not add new fixes to it. {1} the file {2} out of the folder (for example to your Desktop) to start a new record; System Restore can still reverse the earlier fixes." -f (Get-BastionCveUndoBlockedText -Record $u), $next, $path) }
+    }
+    if ($u -and @(@($u.Items) | Where-Object { $_ }).Count -gt 0) {
+        # 16.0 and 16.0.1 kept the CVE record after a revert: ask whether it was already used.
+        $q = Resolve-BastionOlderVersionRecord -Kind Cve -Path $path -Data $u -Defer:$Defer
+        if (-not $q.Ok) { return @{ Ok = $false; Message = ("The CVE fixes did not start. " + $q.Message) } }
+        return @{ Ok = $true; Message = $q.Message }
+    }
+    return @{ Ok = $true; Message = $null }
+}
+
+function Complete-BastionCveUndoRecord {
+    <#
+      Purpose:
+        After a CVE revert: retire Bastion-CveUndo.json (renamed to
+        Bastion-CveUndo.undone-<time>.json, locked down) and keep only the items that did not
+        revert, so a later batch records fresh priors (same reason as Complete-BastionUndoRecord).
+      Failure:
+        If the rename fails, the file is rewritten with only the remaining items (or none).
+      Return:
+        @{ Ok = [bool]; Retired = path or $null }.
+    #>
+    param([object[]]$RemainingItems)
+    $path = Get-BastionCveUndoPath
+    $left = @($RemainingItems | Where-Object { $_ })
+    $retired = $null
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $dest = Get-BastionRetiredRecordPath -Path $path
+            Move-Item -LiteralPath $path -Destination $dest -ErrorAction Stop
+            Set-BastionSensitiveFileAcl -Path $dest
+            $retired = $dest
+        } catch {
+            Write-Log ("Could not rename the CVE undo record after revert: {0}" -f $_.Exception.Message) -Level Warning -NoConsole
+        }
+    }
+    if ($left.Count -gt 0 -or -not $retired) {
+        if (-not (Write-BastionCveUndoPayload -Items $left)) {
+            Write-Status ("Bastion could not update its CVE undo record after the revert. Before you run CVE fixes again, move the file {0} out of that folder (for example to your Desktop)." -f $path) "Failed"
+            return @{ Ok = $false; Retired = $retired }
+        }
+    }
+    return @{ Ok = $true; Retired = $retired }
+}
+
+function Get-BastionCveUndoItemKey {
+    <#
+      Purpose:
+        Identify the Windows setting an undo item restores, so two batches that change
+        the same value are recognised (case-insensitive).
+      Return:
+        RegDword: Kind|Path|Name. RegExport: Kind|Key. Other kinds: Kind|Id.
+    #>
+    param($Item)
+    $kind = [string]$Item.Kind
+    $data = $Item.Data
+    if ($kind -eq "RegDword") {
+        return ("{0}|{1}|{2}" -f $kind, ([string]$data.Path), ([string]$data.Name)).ToLowerInvariant()
+    }
+    if ($kind -eq "RegExport") {
+        return ("{0}|{1}" -f $kind, ([string]$data.Key)).ToLowerInvariant()
+    }
+    return ("{0}|{1}" -f $kind, ([string]$Item.Id)).ToLowerInvariant()
+}
+
+function Merge-BastionCveUndoItems {
+    <#
+      Purpose:
+        Union of CVE undo items. The EARLIER item for a setting always wins, so the
+        recorded prior is the value from before Bastion first changed it, never
+        Bastion's own value read back by a later batch.
+    #>
+    param([object[]]$Earlier, [object[]]$Later)
+    $out = [System.Collections.Generic.List[object]]::new()
+    $seen = @{}
+    foreach ($item in @(@($Earlier) + @($Later))) {
+        if ($null -eq $item) { continue }
+        $k = Get-BastionCveUndoItemKey -Item $item
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        [void]$out.Add($item)
+    }
+    return @($out)
 }
 
 function Get-BastionCveUndo {
@@ -210,29 +475,134 @@ function Get-BastionCveUndo {
         Object with Items array, or $null if missing/unreadable.
     #>
     $path = Get-BastionCveUndoPath
-    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    # Owner check first (16.0.2): a file another account owns or can change is never read.
+    $st = Get-BastionJsonFileState -Path $path
+    if ($st.State -ne "Ok") { return $null }
     try {
-        $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $raw = $st.Data
+        # 16.0 wrote Items in plain text. They still revert (every value is checked by
+        # Get-BastionCveRestorePlan, never below the Windows default), but they are never merged
+        # into a new DPAPI record (16.0.2 review 4).
+        $fromPlain = (-not $raw.ItemsProtected) -and ($null -ne $raw.Items)
+        $raw | Add-Member -NotePropertyName FromPlaintext -NotePropertyValue ([bool]$fromPlain) -Force
         if ($raw.ItemsProtected) {
             $plain = Unprotect-BastionBlob -Base64 ([string]$raw.ItemsProtected)
             if ($plain) {
                 $decoded = $plain | ConvertFrom-Json
                 $raw | Add-Member -NotePropertyName Items -NotePropertyValue @($decoded) -Force
             } else {
-                Write-Status "Could not decrypt CVE undo (wrong Windows user or damaged file)" "Warn"
+                Write-Status ("Bastion's CVE undo record {0}." -f (Get-BastionCveUndoBlockedText -Record $raw)) "Warn"
             }
+        }
+        if ($null -ne $raw.Items) {
+            $raw | Add-Member -NotePropertyName Items -NotePropertyValue @(Repair-BastionCveUndoItems -Items @($raw.Items)) -Force
         }
         return $raw
     } catch { return $null }
 }
 
+# Registry values the CVE fixes record (path|name). Undo items for anything else are not
+# Bastion's and are never restored. -contains compares without regard to case.
+$script:BastionCveUndoRegDwordKeys = @(
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint|RestrictDriverInstallationToAdministrators",
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint|NoWarningNoElevationOnInstall",
+    "HKLM:\Software\Microsoft\Cryptography\Wintrust\Config|EnableCertPaddingCheck",
+    "HKLM:\Software\Wow6432Node\Microsoft\Cryptography\Wintrust\Config|EnableCertPaddingCheck",
+    "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest|UseLogonCredential",
+    "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer|AlwaysInstallElevated",
+    "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer|AlwaysInstallElevated",
+    "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters|DisableCompression",
+    "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp|UserAuthentication"
+)
+
+function Repair-BastionCveUndoItems {
+    <#
+      Purpose:
+        Keep only CVE undo items Bastion writes: RegDword for a registry value the CVE fixes
+        change (see $script:BastionCveUndoRegDwordKeys) with an empty or whole-number prior, and
+        RegExport for HKCR\ms-msdt with a backup file named ms-msdt-follina-backup.reg.
+        Each dropped item is shown once (Write-BastionRecordValueWarning).
+      Return:
+        [object[]] of the items kept.
+    #>
+    param([object[]]$Items)
+    $keep = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $kind = ""; $id = ""
+        try { $kind = [string]$item.Kind; $id = [string]$item.Id } catch {}
+        $data = $null
+        try { $data = $item.Data } catch {}
+        $ok = $false
+        if ($kind -eq "RegDword" -and $data) {
+            $key = ("{0}|{1}" -f [string]$data.Path, [string]$data.Name)
+            $prior = [string]$data.Prior
+            $ok = ($script:BastionCveUndoRegDwordKeys -contains $key) -and ($prior -eq "" -or $prior -cmatch '^[0-9]{1,10}\z')
+        } elseif ($kind -eq "RegExport" -and $data) {
+            $leaf = ""
+            try { $leaf = Split-Path -Leaf ([string]$data.Backup) } catch {}
+            $ok = ([string]$data.Key -ieq "HKCR\ms-msdt") -and ($leaf -ieq "ms-msdt-follina-backup.reg")
+        }
+        if ($ok) { [void]$keep.Add($item) } else {
+            Write-BastionRecordValueWarning -Record "CVE undo record" -What ("item {0} ({1})" -f $id, $kind)
+        }
+    }
+    return @($keep)
+}
+
 function Add-BastionCveUndoItem {
     param($List, [string]$Id, [string]$Kind, $Data)
-    [void]$List.Add([pscustomobject]@{
-        Id   = $Id
-        Kind = $Kind
-        Data = $Data
-    })
+    [void]$List.Add((ConvertTo-BastionCveUndoItem -Id $Id -Kind $Kind -Data $Data))
+}
+
+function ConvertTo-BastionCveUndoItem {
+    <# One CVE undo item (in memory). #>
+    param([string]$Id, [string]$Kind, $Data)
+    return [pscustomobject]@{ Id = $Id; Kind = $Kind; Data = $Data }
+}
+
+function Invoke-BastionCveRegFix {
+    <#
+    .SYNOPSIS
+      One CVE registry fix, recorded before it changes anything (16.0.2 review 4, M4).
+    .DESCRIPTION
+      Reads the value now, saves it into the CVE undo record (Save-BastionCveUndo merges, so an
+      earlier prior wins), and only when that save worked writes the new value. When the save
+      fails, nothing is changed for this value and the customer is told plainly. This is the same
+      order Apply uses (record first, then change).
+    .OUTPUTS
+      $true when the value was recorded and set; $false when it was skipped.
+    #>
+    param($UndoList, [string]$Id, [string]$Path, [string]$Name, [int]$Value)
+    $prior = Get-BastionRegDword -Path $Path -Name $Name
+    $item = ConvertTo-BastionCveUndoItem -Id $Id -Kind "RegDword" -Data @{ Path = $Path; Name = $Name; Prior = $prior }
+    if (-not (Save-BastionCveUndo -Batch @($item))) {
+        Write-Status ("{0}: {1}\{2} was NOT changed, because Bastion could not save how to undo it (see the message above). Fix that, then run this fix again." -f $Id, $Path, $Name) "Failed"
+        return $false
+    }
+    [void](Set-BastionRegDword -Path $Path -Name $Name -Value $Value)
+    [void]$UndoList.Add($item)
+    return $true
+}
+
+function Test-BastionFreshBackupFile {
+    <#
+    .SYNOPSIS
+      True only when a backup was really written now: the tool reported success (exit code 0)
+      and the file exists, is not empty and was written at or after Since. Pure (reads the file
+      details only). Review 4, M3: an older backup left from before, or a failed export, must
+      never let Bastion remove the original.
+    .OUTPUTS
+      @{ Ok = [bool]; Reason = [string] or $null }
+    #>
+    param([string]$Path, [datetime]$Since, [int]$ExitCode)
+    if ($ExitCode -ne 0) { return @{ Ok = $false; Reason = ("reg.exe export ended with code {0}" -f $ExitCode) } }
+    $f = $null
+    try { $f = Get-Item -LiteralPath $Path -Force -ErrorAction Stop } catch { $f = $null }
+    if ($null -eq $f -or $f.PSIsContainer) { return @{ Ok = $false; Reason = "the backup file was not written" } }
+    if ([int64]$f.Length -le 0) { return @{ Ok = $false; Reason = "the backup file is empty" } }
+    if ($f.LastWriteTimeUtc -lt $Since.ToUniversalTime()) { return @{ Ok = $false; Reason = "the backup file is an older one, not a new copy from this run" } }
+    return @{ Ok = $true; Reason = $null }
 }
 
 # -----------------------------------------------------------------------------
@@ -957,11 +1327,13 @@ function Invoke-BastionCveRemediate {
         }
         "PRINTNIGHTMARE" {
             $path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint"
-            $prior = Set-BastionRegDword -Path $path -Name "RestrictDriverInstallationToAdministrators" -Value 1
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $path; Name = "RestrictDriverInstallationToAdministrators"; Prior = $prior }
-            $p2 = Set-BastionRegDword -Path $path -Name "NoWarningNoElevationOnInstall" -Value 0
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $path; Name = "NoWarningNoElevationOnInstall"; Prior = $p2 }
-            Write-Status "Point and Print: RestrictDriverInstallationToAdministrators=1." "Applied"
+            # Each value is recorded in the undo file BEFORE it changes (review 4, M4).
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $path -Name "RestrictDriverInstallationToAdministrators" -Value 1) {
+                Write-Status "Point and Print: RestrictDriverInstallationToAdministrators=1." "Applied"
+            }
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $path -Name "NoWarningNoElevationOnInstall" -Value 0) {
+                Write-Status "Point and Print: NoWarningNoElevationOnInstall=0." "Applied"
+            }
             return
         }
         "FOLLINA" {
@@ -970,48 +1342,71 @@ function Invoke-BastionCveRemediate {
                 Write-Status "ms-msdt protocol already absent." "Already"
                 return
             }
+            # The backup is imported again as administrator, so it is only ever written into the
+            # checked data folder (16.0.2 review 3).
+            if (-not (Ensure-BastionPaths)) {
+                Write-Status "Follina workaround not applied: Bastion's data folder is not ready, so it could not keep a backup. Nothing was changed." "Failed"
+                return
+            }
             $dir = $script:Config.LogDirectory
-            if (-not $dir) { $dir = "C:\Temp\Bastion" }
-            if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            $folderCheck = Test-BastionDataFolderTrusted -Path $dir
+            if (-not $folderCheck.Ok) {
+                Write-Status ("Follina workaround not applied: Bastion's data folder is not safe ({0}). Nothing was changed." -f $folderCheck.Reason) "Failed"
+                return
+            }
             $bak = Join-Path $dir "ms-msdt-follina-backup.reg"
+            # Review 4 (M3): ms-msdt is removed only after reg.exe reported success AND wrote a
+            # fresh, non-empty backup in this run, and after the undo record was saved (M4).
+            $since = [DateTime]::UtcNow.AddSeconds(-2)
+            $exit = -1
             try {
                 & reg.exe export "HKCR\ms-msdt" $bak /y 2>$null | Out-Null
-                if (Test-Path -LiteralPath $bak) { Set-BastionSensitiveFileAcl -Path $bak }
+                $exit = $LASTEXITCODE
+            } catch { $exit = -1 }
+            $fresh = Test-BastionFreshBackupFile -Path $bak -Since $since -ExitCode $exit
+            if (-not $fresh.Ok) {
+                Write-Status ("Follina workaround not applied: Bastion could not make a backup of ms-msdt ({0}). Nothing was changed; ms-msdt is still there. Windows Update is the real fix for Follina." -f $fresh.Reason) "Failed"
+                return
+            }
+            try { Set-BastionSensitiveFileAcl -Path $bak } catch { Write-Log ("Could not lock the ms-msdt backup file: {0}" -f $_.Exception.Message) -Level Warning -NoConsole }
+            $item = ConvertTo-BastionCveUndoItem -Id $id -Kind "RegExport" -Data @{ Backup = $bak; Key = "HKCR\ms-msdt" }
+            if (-not (Save-BastionCveUndo -Batch @($item))) {
+                Write-Status "Follina workaround not applied: Bastion could not save how to undo it (see the message above). Nothing was changed; ms-msdt is still there." "Failed"
+                return
+            }
+            try {
                 Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop
-                Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegExport" -Data @{ Backup = $bak; Key = "HKCR\ms-msdt" }
+                [void]$UndoList.Add($item)
                 Write-Status ("Removed ms-msdt protocol. Backup: {0}" -f $bak) "Applied"
             } catch {
-                Write-Status ("Follina workaround failed: {0}" -f $_.Exception.Message) "Failed"
+                Write-Status ("Follina workaround failed: {0}. ms-msdt may still be there; its backup is kept." -f $_.Exception.Message) "Failed"
             }
             return
         }
         "CERT-PADDING" {
             $p1 = "HKLM:\Software\Microsoft\Cryptography\Wintrust\Config"
             $p2 = "HKLM:\Software\Wow6432Node\Microsoft\Cryptography\Wintrust\Config"
-            $a = Set-BastionRegDword -Path $p1 -Name "EnableCertPaddingCheck" -Value 1
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $p1; Name = "EnableCertPaddingCheck"; Prior = $a }
-            try {
-                $b = Set-BastionRegDword -Path $p2 -Name "EnableCertPaddingCheck" -Value 1
-                Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $p2; Name = "EnableCertPaddingCheck"; Prior = $b }
-            } catch {}
-            Write-Status "EnableCertPaddingCheck=1 (Wintrust)." "Applied"
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $p1 -Name "EnableCertPaddingCheck" -Value 1) {
+                try { [void](Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $p2 -Name "EnableCertPaddingCheck" -Value 1) } catch { Write-Status ("EnableCertPaddingCheck (32-bit key) was not set: {0}" -f $_.Exception.Message) "Info" }
+                Write-Status "EnableCertPaddingCheck=1 (Wintrust)." "Applied"
+            }
             return
         }
         "WDIGEST" {
             $path = "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest"
-            $prior = Set-BastionRegDword -Path $path -Name "UseLogonCredential" -Value 0
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $path; Name = "UseLogonCredential"; Prior = $prior }
-            Write-Status "WDigest UseLogonCredential=0." "Applied"
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $path -Name "UseLogonCredential" -Value 0) {
+                Write-Status "WDigest UseLogonCredential=0." "Applied"
+            }
             return
         }
         "ALWAYSINSTALLELEVATED" {
             $p1 = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Installer"
             $p2 = "HKCU:\SOFTWARE\Policies\Microsoft\Windows\Installer"
-            $a = Set-BastionRegDword -Path $p1 -Name "AlwaysInstallElevated" -Value 0
-            $b = Set-BastionRegDword -Path $p2 -Name "AlwaysInstallElevated" -Value 0
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $p1; Name = "AlwaysInstallElevated"; Prior = $a }
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $p2; Name = "AlwaysInstallElevated"; Prior = $b }
-            Write-Status "AlwaysInstallElevated set to 0 in HKLM and HKCU." "Applied"
+            $okA = Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $p1 -Name "AlwaysInstallElevated" -Value 0
+            $okB = Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $p2 -Name "AlwaysInstallElevated" -Value 0
+            if ($okA -and $okB) { Write-Status "AlwaysInstallElevated set to 0 in HKLM and HKCU." "Applied" }
+            elseif ($okA) { Write-Status "AlwaysInstallElevated set to 0 in HKLM only (HKCU was not changed, see above)." "Applied" }
+            elseif ($okB) { Write-Status "AlwaysInstallElevated set to 0 in HKCU only (HKLM was not changed, see above)." "Applied" }
             return
         }
         "OFFICE-SEP2026" {
@@ -1038,16 +1433,16 @@ function Invoke-BastionCveRemediate {
         }
         "SMB-COMPRESSION" {
             $path = "HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters"
-            $prior = Set-BastionRegDword -Path $path -Name "DisableCompression" -Value 1
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $path; Name = "DisableCompression"; Prior = $prior }
-            Write-Status "LanmanServer DisableCompression=1." "Applied"
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $path -Name "DisableCompression" -Value 1) {
+                Write-Status "LanmanServer DisableCompression=1." "Applied"
+            }
             return
         }
         "RDP-NLA" {
             $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp"
-            $prior = Set-BastionRegDword -Path $path -Name "UserAuthentication" -Value 1
-            Add-BastionCveUndoItem -List $UndoList -Id $id -Kind "RegDword" -Data @{ Path = $path; Name = "UserAuthentication"; Prior = $prior }
-            Write-Status "RDP UserAuthentication=1 (Network Level Authentication)." "Applied"
+            if (Invoke-BastionCveRegFix -UndoList $UndoList -Id $id -Path $path -Name "UserAuthentication" -Value 1) {
+                Write-Status "RDP UserAuthentication=1 (Network Level Authentication)." "Applied"
+            }
             return
         }
         "VLC-2026" {
@@ -1082,38 +1477,117 @@ function Invoke-BastionCveRevertItem {
     param($Item)
     $kind = [string]$Item.Kind
     $data = $Item.Data
+    # Returns $true when the item was reverted, "Kept" when a risky prior was kept secure instead
+    # (both are done), else $false (it then stays in the record).
     if ($kind -eq "RegDword") {
-        Restore-BastionRegDword -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $data.Prior
+        # Never below the Windows default (review 4): Get-BastionCveRestorePlan decides.
+        $plan = Get-BastionCveRestorePlan -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $data.Prior
+        $to = $(if ($plan.Action -eq "Remove") { $null } else { $plan.Value })
+        Restore-BastionRegDword -Path ([string]$data.Path) -Name ([string]$data.Name) -Prior $to
+        if ($plan.Kept) {
+            Write-Status ("Kept secure: {0}" -f $plan.Kept) "Info"
+            # Done (taken out of the record), but counted as kept secure, not reverted (VM finding 8).
+            return "Kept"
+        }
         Write-Status ("Restored {0}\{1}" -f $data.Path, $data.Name) "Applied"
-        return
+        return $true
     }
     if ($kind -eq "RegExport") {
-        $bak = [string]$data.Backup
-        if ($bak -and (Test-Path -LiteralPath $bak)) {
-            $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $bak) -Wait -PassThru -WindowStyle Hidden
-            Write-Status ("reg import {0} exit {1}" -f $bak, $p.ExitCode) $(if ($p.ExitCode -eq 0) { "Applied" } else { "Failed" })
-        } else {
-            Write-Status "Follina backup .reg is missing; cannot restore ms-msdt." "Failed"
+        # reg import runs as administrator, so (16.0.2 review 3) it only ever imports a file that
+        # Bastion itself wrote in this session into the checked data folder: the backup is read
+        # once through a checked handle (Read-BastionTrustedRecordText: data folder safe, not a
+        # link, owned by Administrators, nobody else can change it), its bytes are written to a
+        # NEW locked file, and that copy is imported and removed. The path stored in the record
+        # is not used: the backup always has its fixed name in the data folder.
+        $bak = Join-Path ([string]$script:Config.LogDirectory) "ms-msdt-follina-backup.reg"
+        $read = Read-BastionTrustedRecordText -Path $bak
+        if ($read.State -eq "Missing") {
+            Write-Status ("ms-msdt was not restored: its backup file {0} is missing. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak) "Failed"
+            return $false
         }
-        return
+        if ($read.State -ne "Ok") {
+            Write-Status ("ms-msdt was not restored: its backup file {0} was not used, because {1}. Nothing was changed. Use System Restore if you need ms-msdt back." -f $bak, $read.Detail) "Failed"
+            return $false
+        }
+        $copy = Join-Path ([string]$script:Config.LogDirectory) ("ms-msdt-restore-{0}.reg" -f [guid]::NewGuid().ToString("N"))
+        try {
+            $fs = New-BastionProtectedFileStream -Path $copy
+            try { $fs.Write($read.Bytes, 0, $read.Bytes.Length); $fs.Flush($true) } finally { $fs.Dispose() }
+            $p = Start-Process -FilePath "reg.exe" -ArgumentList @("import", $copy) -Wait -PassThru -WindowStyle Hidden
+            Write-Status ("reg import {0} exit {1}" -f $bak, $p.ExitCode) $(if ($p.ExitCode -eq 0) { "Applied" } else { "Failed" })
+            return ($p.ExitCode -eq 0)
+        } catch {
+            Write-Status ("ms-msdt was not restored ({0}). Use System Restore if you need ms-msdt back." -f $_.Exception.Message) "Failed"
+            return $false
+        } finally {
+            if (Test-Path -LiteralPath $copy) { try { Remove-Item -LiteralPath $copy -Force -ErrorAction Stop } catch {} }
+        }
     }
     Write-Status ("Unknown undo kind {0}" -f $kind) "Warn"
+    return $false
+}
+
+function Get-BastionCveRevertSummaryText {
+    <#
+    .SYNOPSIS
+      The CVE revert summary line (VM finding 8): a setting kept secure is counted as kept, not
+      as reverted. Pure.
+    #>
+    param([int]$Reverted, [int]$Kept, [string[]]$FailedIds = @())
+    $FailedIds = @($FailedIds | Where-Object { $_ })
+    $keptText = if ($Kept -gt 0) { (", kept secure {0}" -f $Kept) } else { "" }
+    if ($FailedIds.Count -eq 0) { return ("CVE revert finished: reverted {0}{1}, could not revert 0." -f $Reverted, $keptText) }
+    return ("CVE revert finished: reverted {0}{1}, could not revert {2} ({3}). Those stay recorded: run this again after fixing the cause shown above, or use System Restore." -f $Reverted, $keptText, $FailedIds.Count, ($FailedIds -join ", "))
 }
 
 function Invoke-BastionCveRevertAll {
+    $fileState = Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)
+    if ($fileState.State -in @("Unreadable", "Untrusted")) {
+        Write-Status ("Bastion's CVE undo record ({0}) {1}. Nothing was changed. To reverse the CVE fixes, use System Restore to a point from before them. The file was left in place for support." -f (Get-BastionCveUndoPath), (Get-BastionRecordProblemText -FileState $fileState)) "Warn"
+        return
+    }
     $u = Get-BastionCveUndo
-    if (-not $u -or -not $u.Items -or @($u.Items).Count -eq 0) {
+    if ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+        $acct = ""
+        try { $acct = [string]$u.ApplyAccount } catch {}
+        $todo = if ($acct -and $acct -ine (Get-BastionCurrentAccountName)) { "Sign in as $acct and run this again, or use System Restore." } else { "Use System Restore to a point from before the CVE fixes." }
+        Write-Status ("Nothing was changed: this CVE undo record {0}. {1}" -f (Get-BastionCveUndoBlockedText -Record $u), $todo) "Warn"
+        return
+    }
+    if (-not $u -or -not $u.Items -or @(@($u.Items) | Where-Object { $_ }).Count -eq 0) {
         Write-Status "No Bastion CVE undo file (nothing to reverse)." "Already"
         return
     }
+    # 16.0 and 16.0.1 kept the CVE record after a revert: ask whether it was already used.
+    $older = Resolve-BastionOlderVersionRecord -Kind Cve -Path (Get-BastionCveUndoPath) -Data $u
+    if (-not $older.Ok) {
+        Write-Status $older.Message "Warn"
+        return
+    }
+    if ($older.Decision -eq "SetAside") {
+        Write-Status ("{0} There is nothing to reverse now. Nothing was changed." -f $older.Message) "Info"
+        return
+    }
     Write-Host ("    Reverting {0} recorded item(s) from {1}" -f @($u.Items).Count, $u.Timestamp) -ForegroundColor Yellow
+    $failed = [System.Collections.Generic.List[object]]::new()
+    $done = 0
+    $keptSecure = 0
     foreach ($item in @($u.Items)) {
+        if ($null -eq $item) { continue }
+        $r = $false
         try {
-            Invoke-BastionCveRevertItem -Item $item
+            $r = Invoke-BastionCveRevertItem -Item $item
         } catch {
             Write-Status ("Revert {0} failed: {1}" -f $item.Id, $_.Exception.Message) "Failed"
         }
+        if ($r -is [string] -and $r -eq "Kept") { $keptSecure++ }
+        elseif ([bool]$r) { $done++ }
+        else { [void]$failed.Add($item) }
     }
+    # Retire the record so a later batch records fresh priors; keep only what did not revert.
+    [void](Complete-BastionCveUndoRecord -RemainingItems @($failed))
+    $summary = Get-BastionCveRevertSummaryText -Reverted $done -Kept $keptSecure -FailedIds @(@($failed) | ForEach-Object { [string]$_.Id })
+    if ($failed.Count -eq 0) { Write-Status $summary "Applied" } else { Write-Status $summary "Warn" }
 }
 
 # -----------------------------------------------------------------------------
@@ -1127,6 +1601,13 @@ function Invoke-BastionCveRemediateBatch {
         [switch]$NoConfirm,
         [switch]$AutoOnly
     )
+    # Check the undo record before anything changes; a record Bastion cannot add to stops here.
+    $ready = Test-BastionCveUndoReady
+    if (-not $ready.Ok) {
+        Write-Status $ready.Message "Failed"
+        return
+    }
+    if ($ready.Message) { Write-Status $ready.Message "Warn" }
     $list = New-Object System.Collections.Generic.List[object]
     $n = 0
     $total = @($Entries).Count
@@ -1143,9 +1624,9 @@ function Invoke-BastionCveRemediateBatch {
             Write-Status ("{0}: {1}" -f $e.Id, $_.Exception.Message) "Failed"
         }
     }
+    # Each change was recorded before it was made (Invoke-BastionCveRegFix, review 4 M4).
     if ($list.Count -gt 0) {
-        Save-BastionCveUndo -Batch $list.ToArray()
-        Write-Status ("CVE undo saved ({0} item(s)). Recovery > 7 can reverse Bastion registry/protocol changes." -f $list.Count) "Info"
+        Write-Status ("CVE undo saved ({0} item(s) this run, each before it changed). Recovery > 7 can reverse Bastion registry/protocol changes." -f $list.Count) "Info"
     }
 }
 
@@ -1212,7 +1693,19 @@ function Show-CveChecksMenu {
                 }
                 Write-Host "  Create a System Restore Point (main menu 13 / R) before a batch when you can." -ForegroundColor Yellow
                 Write-Host ("  About to remediate {0} Exposed item(s)." -f $need.Count) -ForegroundColor Yellow
-                if ((Read-YesNo -Prompt "  Continue with remediations (Y/N)?") -ne "Y") { continue }
+                Start-BastionOlderRecordSession
+                $ready = Test-BastionCveUndoReady -Defer
+                if (-not $ready.Ok) {
+                    Stop-BastionOlderRecordSession
+                    Write-Status $ready.Message "Failed"
+                    Wait-ForKey "Press any key..."
+                    continue
+                }
+                if ($ready.Message) { Write-Status $ready.Message "Warn" }
+                if ((Read-YesNo -Prompt "  Continue with remediations (Y/N)?") -ne "Y") { Stop-BastionOlderRecordSession; continue }
+                $setAside = Complete-BastionOlderRecordSession
+                if (-not $setAside.Ok) { Write-Status $setAside.Message "Failed"; Wait-ForKey "Press any key..."; continue }
+                if ($setAside.Message) { Write-Status $setAside.Message "Info" }
                 $cat = Get-BastionCveCatalog
                 $entries = @($need | ForEach-Object { $id = $_.Id; $cat | Where-Object { $_.Id -eq $id } | Select-Object -First 1 })
                 Invoke-BastionCveRemediateBatch -Entries $entries -NoConfirm
@@ -1232,7 +1725,19 @@ function Show-CveChecksMenu {
                 $pick = Read-MenuChoice -Prompt "  Item (0 cancel)" -Valid $valid
                 if ($pick -eq "0") { continue }
                 $row = $last[[int]$pick - 1]
-                if ((Read-YesNo -Prompt ("  Remediate {0} (Y/N)?" -f $row.Title)) -ne "Y") { continue }
+                Start-BastionOlderRecordSession
+                $ready = Test-BastionCveUndoReady -Defer
+                if (-not $ready.Ok) {
+                    Stop-BastionOlderRecordSession
+                    Write-Status $ready.Message "Failed"
+                    Wait-ForKey "Press any key..."
+                    continue
+                }
+                if ($ready.Message) { Write-Status $ready.Message "Warn" }
+                if ((Read-YesNo -Prompt ("  Remediate {0} (Y/N)?" -f $row.Title)) -ne "Y") { Stop-BastionOlderRecordSession; continue }
+                $setAside = Complete-BastionOlderRecordSession
+                if (-not $setAside.Ok) { Write-Status $setAside.Message "Failed"; Wait-ForKey "Press any key..."; continue }
+                if ($setAside.Message) { Write-Status $setAside.Message "Info" }
                 $entry = Get-BastionCveCatalog | Where-Object { $_.Id -eq $row.Id } | Select-Object -First 1
                 Invoke-BastionCveRemediateBatch -Entries @($entry) -NoConfirm
                 Wait-ForKey "Press any key..."
@@ -1261,8 +1766,15 @@ function Show-CveRecoveryMenu {
         Write-Header "CVE CHECKS RECOVERY"
         Write-AppliesWhen -Mode Now -Extra "This reverses registry/protocol changes Bastion recorded in Bastion-CveUndo.json. It cannot uninstall a Windows Update or reinstall VLC."
         $u = Get-BastionCveUndo
+        $uState = (Get-BastionJsonFileState -Path (Get-BastionCveUndoPath)).State
         Write-Host "  Live status" -ForegroundColor Cyan
-        if ($u) {
+        if ($uState -eq "Untrusted") {
+            Write-Host "    Undo file: not trusted, another Windows account can change it (option 2 explains what to do)" -ForegroundColor Yellow
+        } elseif ($uState -eq "Unreadable") {
+            Write-Host "    Undo file: cannot be read (option 2 explains what to do)" -ForegroundColor Yellow
+        } elseif ($u -and $u.ItemsProtected -and $null -eq $u.Items) {
+            Write-Host ("    Undo file: {0}" -f (Get-BastionCveUndoBlockedText -Record $u)) -ForegroundColor Yellow
+        } elseif ($u) {
             Write-Host ("    Undo file: {0} ({1} item(s))" -f $u.Timestamp, @($u.Items).Count) -ForegroundColor White
         } else {
             Write-Host "    Undo file: none (no Bastion CVE remediations recorded)" -ForegroundColor DarkGray
@@ -1281,7 +1793,16 @@ function Show-CveRecoveryMenu {
                 Wait-ForKey "Press any key..."
             }
             "2" {
-                if ((Read-YesNo -Prompt "  Restore recorded CVE registry/protocol values (Y/N)?") -eq "Y") {
+                # A record from 16.0 or 16.0.1 is asked about first, before this Y/N (review 2, BL1).
+                $older = @{ Ok = $true; Decision = "Current"; Message = $null }
+                if ($uState -eq "Ok" -and $u -and @(@($u.Items) | Where-Object { $_ }).Count -gt 0) {
+                    $older = Resolve-BastionOlderVersionRecord -Kind Cve -Path (Get-BastionCveUndoPath) -Data $u
+                }
+                if (-not $older.Ok) {
+                    Write-Status $older.Message "Warn"
+                } elseif ($older.Decision -eq "SetAside") {
+                    Write-Status ("{0} There is nothing to reverse now. Nothing was changed." -f $older.Message) "Info"
+                } elseif ((Read-YesNo -Prompt "  Restore recorded CVE registry/protocol values (Y/N)?") -eq "Y") {
                     Invoke-BastionCveRevertAll
                 }
                 Wait-ForKey "Press any key..."

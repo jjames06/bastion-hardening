@@ -1,8 +1,8 @@
-﻿# Bastion Hardening Framework
+# Bastion Hardening Framework
 
 **Selective - State-aware - Safety-first Windows hardening for a personal workstation**
 
-Version **16.0.1** ([changelog](CHANGELOG.md))
+Version **16.0.2** ([changelog](CHANGELOG.md))
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)](#tested-on)
@@ -92,8 +92,8 @@ Read these before you run anything:
 - **Create a System Restore Point** before Apply or Quick Harden
 - **ExploitProtection** enables system **StrictHandle**. That can break some programs. **World of Warcraft** retail and **Classic Era** are documented *examples* that broke (Eidolon / `INVALID_HANDLE` in `Wow_loader.dll` or `WowClassic_loader.dll`; Bastion now auto-excepts discovered `Wow*.exe`). **CS2** tested OK. **Other titles may still break** until someone reports them and we ship an exception. Installing Classic after Apply needs Recovery -> **6** -> refresh. Reverse properly: Recovery -> **6** -> StrictHandle -> disable system StrictHandle -> **reboot** -> confirm -> **report** game + full `.exe` path on [issue #18](https://github.com/jjames06/bastion-hardening/issues/18) or [Discussions #23](https://github.com/jjames06/bastion-hardening/discussions/23). Details: [Known issues](#known-issues)
 - Disabling Xbox services / removing **Xbox Gaming Overlay** without silencing **Game DVR** can make games show *Get an app to open this ms-gamingoverlay link* - Bastion now silences Game DVR when XboxGaming or overlay removal runs (Recovery -> **5** -> Game Bar)
-- **Firewall Apply** disables remote and LAN discovery inbound groups. Re-open only if needed: Recovery -> **3 Network** (remote access, LAN/discovery, DNS reset or restore prior snapshot). Opening those paths increases attack surface.
-- **RdpHostLock** (optional section, **off by default**) denies this PC as an RDP host (system policy + TermService). Firewall already locks the Remote Desktop **group** by default; the host lock is separate and reversible via Recovery or Undo.
+- **Firewall Apply** disables remote and LAN discovery inbound groups. If you need them: Recovery -> **3 Network** (LAN/discovery turns on only the rules Windows turns on by default; remote access explains the risk and opens Windows' own setting, Bastion never turns it on; DNS reset or restore prior snapshot). Opening those paths increases attack surface.
+- **RdpHostLock** (optional section, **off by default**) denies this PC as an RDP host (system policy + TermService). Firewall already locks the Remote Desktop **group** by default; the host lock is separate. Bastion and Undo never turn Remote Desktop back on; to use it, turn it on in Settings > System > Remote Desktop (Recovery opens that page).
 - Can break printing (Print Spooler), network discovery, remote desktop / remote management, OneDrive sync, Xbox features, Widgets, and related functionality
 - Intended **only** for a single personal PC you fully control
 - **Not** for work, school, domain-joined, or MDM-managed devices
@@ -203,15 +203,15 @@ Best for most people. Prefer one of these **official** sources only (not random 
 | **Official site (recommended)** | [www.operationlockedin.com/bastion/download](https://www.operationlockedin.com/bastion/download) - uses `/api/bastion/download` to resolve the same GitHub Latest zip |
 | **GitHub Releases** | [github.com/jjames06/bastion-hardening/releases/latest](https://github.com/jjames06/bastion-hardening/releases/latest) |
 
-Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). The current release is **v16.0.1**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). The current release is **v16.0.2**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-1. Download **`bastion-hardening-v16.0.1.zip`** from the official site or GitHub Latest.
-   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.1.zip -Algorithm SHA256` and confirm the result matches.
+1. Download **`bastion-hardening-v16.0.2.zip`** from the official site or GitHub Latest.
+   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.2.zip -Algorithm SHA256` and confirm the result matches.
 2. **Always Unblock the zip before extract** (Mark-of-the-Web): right-click the zip -> **Properties** -> if you see **Unblock**, check it -> **OK**.  
    Skipping this is a common cause of *running scripts is disabled on this system* after extract.
 3. Extract the zip to a location **you** control, for example `C:\Tools\`.  
    Official release zips expand to a **single folder** such as  
-   `bastion-hardening-v16.0.1\` with all product files already together inside.  
+   `bastion-hardening-v16.0.2\` with all product files already together inside.  
    Avoid extracting into `C:\Windows` or Program Files.
 4. Open that folder and confirm these files sit together:
 
@@ -253,7 +253,7 @@ git pull
 
 ### Method C - Download ZIP from the Code button
 
-GitHub **Code -> Download ZIP** works (from v16.0.1 it passes the startup integrity check), but the **Releases** zip is preferred: it has a version number, release notes and a `SHA256SUMS.txt` checksum.
+GitHub **Code -> Download ZIP** works (from v16.0.2 it passes the startup integrity check), but the **Releases** zip is preferred: it has a version number, release notes and a `SHA256SUMS.txt` checksum.
 
 If you use Code ZIP: extract, keep files together, launch `Bastion-Hardening.bat` as administrator - same rules as Method A.
 
@@ -261,7 +261,7 @@ If you use Code ZIP: extract, keep files together, launch `Bastion-Hardening.bat
 
 On the **first elevated launch**, Bastion automatically:
 
-- Creates a **writable data directory** (prefer `C:\Temp\Bastion`; reuses any existing Bastion state folder; falls back to `%ProgramData%\Bastion`, `%LOCALAPPDATA%\Bastion`, then wipeable `%TEMP%\Bastion` only if needed)
+- Creates its **data folder** `%ProgramData%\Bastion` (normally `C:\ProgramData\Bastion`) with SYSTEM and Administrators only, and checks it before each use. Records from older versions (`C:\Temp\Bastion` and similar) are copied in once, file by file, only when another account could not have changed them
 - Seeds **`Bastion-Config.json`** with safe defaults (menu choices only; Encrypted Client Hello (ECH) flags stay **off**)
 - Writes **`Bastion-Session.json`** from **live** detection (rewritten every launch)
 - Does **not** invent **`Bastion-LastApply.json`** until you actually Apply
@@ -294,14 +294,14 @@ After the elevated menu opens:
 | winget / Programs installs fail | Install **App Installer** from the Microsoft Store, open a new elevated window, retry |
 | Files "not found" after extract | Keep `.bat`, helpers, and `.ps1` in the **same** directory; keep `src\` next to them |
 | Controlled Folder Access / AV blocks | Allow the script path temporarily, or run Dry Run first and apply in smaller steps |
-| Lost menu prefs after cleanup | Prefer the durable data dir (`C:\Temp\Bastion` / ProgramData / LocalAppData). `%TEMP%\Bastion` can be wiped by Disk Cleanup |
+| Lost menu prefs after cleanup | 16.0.2 keeps them in `%ProgramData%\Bastion`, which Disk Cleanup does not empty |
 
 ### What Bastion does **not** install for you
 
 - It does **not** add itself to Programs and Features as a permanent product installer  
 - It does **not** flash BIOS or auto-install GPU drivers  
 - Optional apps install **only** if you select them under Programs and run Apply  
-- Logs/config live under a **data directory** shown on the main menu (prefer `C:\Temp\Bastion`; durable fallbacks before wipeable temp)
+- Logs/config live in `%ProgramData%\Bastion`, shown on the main menu (only SYSTEM and Administrators can open it)
 
 ---
 
@@ -385,12 +385,10 @@ Bastion is transparent about runtime artifacts. The **data directory path is sho
 
 ### Location (resolved automatically)
 
-| Priority | Path | Role |
-|----------|------|------|
-| Prefer existing state | `C:\Temp\Bastion`, legacy `C:\Temp`, `%ProgramData%\Bastion`, `%LOCALAPPDATA%\Bastion`, then `%TEMP%\Bastion` | Reuse newest Bastion store if present and writable |
-| New install | `C:\Temp\Bastion` -> ProgramData -> LocalAppData -> flat `C:\Temp` -> `%TEMP%\Bastion` last | Durable first; wipeable temp only if necessary |
-
-Each candidate is **write-probed**. `%TEMP%\Bastion` can be removed by Disk Cleanup - prefer the durable paths.
+| Version | Path | Role |
+|---------|------|------|
+| 16.0.2 and later | `%ProgramData%\Bastion` only | Created with SYSTEM and Administrators only (given at creation), and checked with every folder above it before each use. An unsafe existing folder is renamed `Bastion.untrusted-<date>` and never used |
+| Older versions | `C:\Temp\Bastion`, flat `C:\Temp`, `%LOCALAPPDATA%\Bastion`, `%TEMP%\Bastion` | Read once: Bastion's own files are copied in one by one after a trust check; the originals are left where they are |
 
 ### Contents of the data directory
 
@@ -435,12 +433,12 @@ Public resolvers above are DoH-capable. On Apply (v15.8.4+ / 15.9.0), Bastion se
 - **Print Spooler** - Disabled by default for security. Quick Harden gives a clear choice to keep it.
 - **OneDrive & BloatApps** - Hard to reverse. System Restore is the reliable recovery path.
 - **Browser policies / Encrypted Client Hello (ECH)** - BrowserPolicies section defaults off. ECH is **never** applied unless you opt in under Strict for a selected installed browser. Strict HTTPS-Only and ECH can break some sites or networks. Details: [docs/BROWSER-POLICIES-AND-ECH.md](docs/BROWSER-POLICIES-AND-ECH.md).
-- **Undo** - Restores tracked services, firewall groups, an **encrypted DNS snapshot** (when a DNS Apply stored one), and **RDP host prior** (when **RdpHostLock** ran) from the last Apply only (`Bastion-LastApply.json`). It does **not** reinstall AppX packages or OneDrive. Prefer Recovery hubs when you know what broke.
+- **Undo** - Restores tracked services, firewall groups, an **encrypted DNS snapshot** (when a DNS Apply stored one), and the Remote Desktop Services start type (when **RdpHostLock** ran; Remote Desktop itself stays off) from the last Apply only (`Bastion-LastApply.json`). It does **not** reinstall AppX packages or OneDrive. Prefer Recovery hubs when you know what broke.
 - **Recovery hubs (menu 9)** - One main-menu entry, seven hubs with live status: **1** Undo - **2** Services (Spooler / high-risk / Xbox) - **3** Network (remote access, LAN discovery, DNS reset to DHCP, **restore prior DNS from snapshot**) - **4** Browser policies - **5** Apps and UI (Copilot, Widgets, Game Bar) - **6** Security mitigations (StrictHandle, Defender NP/CFA, DO / PS logging / LSA / CEIP tasks) - **7** Known CVE checks (scan and reverse Bastion-recorded remediations). Hubs can re-harden or soften without full Apply. Enabling remote/LAN paths or services increases attack surface; Appx/OneDrive still need Store or System Restore. Main menu **C** opens the same CVE catalog without Apply.
 - **DNS** - Optional. Choose a provider or leave DNS unchanged. Before Bastion changes adapter DNS, it snapshots prior IPv4 servers and stores them **DPAPI-encrypted** for Undo / Network recovery option **4**. Known public resolvers also get Windows DNS-over-HTTPS (same Edit DNS path: template + Encrypted badge). VPN software may still override while connected.
-- **RDP triad / RdpHostLock** - Dry Run and Security Audit report firewall Remote Desktop group + system `fDenyTSConnections` + TermService. Optional section **RdpHostLock** (off by default) denies the OS host switch on Apply; prior state is encrypted for Undo.
+- **RDP triad / RdpHostLock** - Dry Run and Security Audit report firewall Remote Desktop group + system `fDenyTSConnections` + TermService. Optional section **RdpHostLock** (off by default) denies the OS host switch on Apply; Undo keeps Remote Desktop off and restores only the service start type (at most Manual).
 - **Custom install paths** - Only allowed on fixed local volumes outside system directories.
-- **Logs and config** - Live under the **data directory** shown on the main menu (prefer `C:\Temp\Bastion`; durable fallbacks; `%TEMP%\Bastion` last). Full file list: [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md).
+- **Logs and config** - Live in `%ProgramData%\Bastion`, shown on the main menu. Full file list: [docs/DATA-DIRECTORY.md](docs/DATA-DIRECTORY.md).
 
 ---
 
@@ -521,15 +519,22 @@ Official assets should extract to **one folder** (not loose files at the zip roo
 ```powershell
 # From the repo root (Windows PowerShell 5.1+ or pwsh)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-release.ps1
-# Run elevated. Version comes from ScriptVersion in src\Bastion.Init.ps1 (currently 16.0.1).
+# Run elevated. Version comes from ScriptVersion in src\Bastion.Init.ps1 (currently 16.0.2).
 # Regenerates src\MANIFEST.sha256, verifies the staged copy, smoke-loads it,
-# then writes dist\bastion-hardening-v16.0.1.zip (forward-slash zip entries)
+# then writes dist\bastion-hardening-v16.0.2.zip (forward-slash zip entries)
 # Upload that file as the GitHub Release asset (name must match bastion-hardening-v*.zip)
+```
+
+Before packing, run the tests and lint (safe on your own PC; see [docs/TESTING.md](docs/TESTING.md) for what only runs on CI):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\Invoke-BastionTests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 ```
 
 Release rules: bump `ScriptVersion`, add a `CHANGELOG.md` entry, then pack. **Never replace the zip of a version that is already published**; any change, however small, ships as a new version number with its own changelog entry.
 
-Layout inside the zip: `bastion-hardening-v16.0.1/Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `CHANGELOG.md`, `src/Bastion.*.ps1`, and `src/MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items).
+Layout inside the zip: `bastion-hardening-v16.0.2/Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `CHANGELOG.md`, `src/Bastion.*.ps1`, and `src/MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items).
 
 ---
 

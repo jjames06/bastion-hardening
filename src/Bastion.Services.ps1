@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Services.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: High-risk and Xbox service lists, firewall groups, scheduled-task paths. Disable/restore with undo.
 # Called by: Apply Services, Dry Run, Recovery.
 # Calls: sc.exe / Get-Service / netsh as documented in functions.
@@ -68,6 +68,29 @@ function Get-ServiceState([string]$Name) {
         None.
     #>
     try { return Get-Service -Name $Name -ErrorAction Stop } catch { return $null }
+}
+
+function Get-BastionServiceUndoEntries {
+    <#
+      Purpose:
+        The undo entries (Name + Original start type) for the services Apply is about to turn
+        off: each listed service that exists and is not already Disabled.
+      Why:
+        Apply saves these BEFORE it stops or disables anything (16.0.2 review 2, S5), so a stop
+        part way through the section still leaves a record Undo can use. A service whose disable
+        then fails stays in the record; Undo puts back its own start type, which changes nothing.
+      Side effects:
+        None (reads only).
+    #>
+    param([string[]]$Names)
+    $out = [System.Collections.Generic.List[object]]::new()
+    foreach ($n in @($Names | Where-Object { $_ })) {
+        $svc = Get-ServiceState $n
+        if ($null -eq $svc) { continue }
+        if ([string]$svc.StartType -eq "Disabled") { continue }
+        [void]$out.Add([PSCustomObject]@{ Name = [string]$n; Original = [string]$svc.StartType })
+    }
+    return @($out)
 }
 
 function Disable-BastionService {

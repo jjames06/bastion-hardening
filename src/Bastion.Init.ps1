@@ -1,8 +1,8 @@
 # CODEMAP FILE: src/Bastion.Init.ps1
-# Product: Bastion Hardening Framework v16.0.1 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
 # Role: First module. Declares $script: paths, stats, catalogs, DPAPI entropy salt. No functions.
 # Called by: Bastion-Hardening.ps1 load order 1.
-# Calls: None (assignments only). Config re-resolves LogDirectory after load.
+# Calls: None (assignments only). Config resolves LogDirectory after load.
 # Invariants: Do not run standalone. $script:BastionDpapiEntropy is a salt, not a key. Reviewers should read this freely (GPLv3).
 # Sisters: Rampart inspects a public hostname; this program never points at a URL. bastion-web hosts the official zip. Do not encrypt these modules (GPLv3 + independent audit).
 # Map: docs/CODEMAP.md - read that file first for the run/load graph.
@@ -46,13 +46,14 @@
 # -----------------------------------------------------------------------------
 # Core product identity and preferred data root
 # -----------------------------------------------------------------------------
-# LogDirectory is the preferred NEW store root only. After modules load,
-# Resolve-BastionLogDirectory may reuse a writable legacy path (flat C:\Temp)
-# or fall back to ProgramData / LOCALAPPDATA / TEMP when C:\Temp is unusable.
+# LogDirectory is empty until the bootstrap binds it. 16.0.2: the data folder is always
+# %ProgramData%\Bastion (Resolve-BastionLogDirectory / Initialize-BastionDataFolder), created with
+# locked permissions and checked before use. Older folders (C:\Temp\Bastion, flat C:\Temp,
+# %LOCALAPPDATA%\Bastion, %TEMP%\Bastion) are only read once, file by file, to copy records.
 $script:Config = @{
-    ScriptVersion = "16.0.1"
-    # Preferred new-store root; Resolve-BastionLogDirectory may reuse legacy C:\Temp or fall back.
-    LogDirectory  = "C:\Temp\Bastion"
+    ScriptVersion = "16.0.2"
+    # Bound after load (Bind-BastionDataPaths). Never a fixed path here.
+    LogDirectory  = $null
     # Windows Event Log source name used by Write-Log (Application log).
     EventSource   = "BastionHardening"
 }
@@ -93,6 +94,9 @@ $script:GlobalInstallRoot   = $null
 
 # Per-app override install roots (key = ProgramDefs display name, value = path).
 $script:ProgramInstallRoots = @{}
+# Saved install roots on a drive that was not connected at load (kept, not used; see Load-BastionConfig).
+$script:KeptInstallRoots = @{}
+$script:KeptGlobalInstallRoot = $null
 
 # -----------------------------------------------------------------------------
 # Browser policy wanted state (menu 6 / Bastion-Config.json)
@@ -292,7 +296,7 @@ $script:SectionDocs = [ordered]@{
         Changes = "Enables the firewall on Domain, Private, and Public profiles; sets DefaultInboundAction=Block and leaves DefaultOutboundAction=Allow; disables inbound rule groups for File and Printer Sharing, File and Printer Sharing over SMBDirect (when present), Network Discovery, Remote Assistance, Remote Desktop, Windows Remote Management, and mDNS when those groups are present and enabled."
         Impact  = "Inbound discovery, SMB sharing, RDP, and WinRM from the network are blocked unless you later re-enable specific rules. Outbound apps continue to work. Does not by itself change fDenyTSConnections or TermService (see optional RdpHostLock)."
         Revert  = "Recovery > 3 Network: Remote access (RDP/Assistance/WinRM) and LAN/discovery (File Sharing, Network Discovery, mDNS) with live OPEN/LOCKED status. Recovery > 1 Undo restores tracked groups from last Apply. Or use wf.msc / System Restore."
-        Notes   = "Verify with Get-NetFirewallProfile and Get-NetFirewallRule. Full RDP host needs OPEN Remote Desktop group + system allow + TermService. Dry Run and Audit report the RDP triad (firewall group, system policy, TermService)."
+        Notes   = "Verify with Get-NetFirewallProfile and Get-NetFirewallRule. To use this PC as a Remote Desktop host, turn Remote Desktop on in Settings > System > Remote Desktop (Recovery > 3 Network > Remote access opens it); Windows then turns on only what it needs. Dry Run and Audit report the RDP triad (firewall group, system policy, TermService)."
     }
     "HighRiskServices" = @{
         Intent  = "Turn off local services that are common attack surface or rarely needed on a single hardened workstation."
@@ -339,8 +343,8 @@ $script:SectionDocs = [ordered]@{
     "RdpHostLock" = @{
         Intent  = "Optionally deny this PC as a Remote Desktop host (workstation that should not accept RDP logons)."
         Changes = "When enabled: sets fDenyTSConnections=1 and stops TermService (Remote Desktop Services) with startup Manual. Prior system allow and TermService start type are tracked for Undo."
-        Impact  = "This PC will not accept Remote Desktop sessions until restored. Outbound RDP clients are unaffected. Windows Home may not host RDP even when unlocked."
-        Revert  = "Recovery > 3 Network > Remote access (system allow + TermService), or Undo when RdpHostPrior was saved. Firewall Remote Desktop group is separate (Firewall section)."
+        Impact  = "This PC will not accept Remote Desktop sessions until you turn Remote Desktop on in Windows. Outbound RDP clients are unaffected. Windows Home may not host RDP even when unlocked."
+        Revert  = "Bastion does not turn Remote Desktop back on, and Undo keeps it off. To use it, turn it on in Settings > System > Remote Desktop (Recovery > 3 Network > Remote access explains the risk and opens that page); Windows then turns on only what it needs. Undo sets Remote Desktop Services back to its recorded start type, at most Manual."
         Notes   = "Off by default. Firewall Apply already locks the Remote Desktop inbound group. Use this only if you also want the OS host switch denied."
     }
     "Defender" = @{
