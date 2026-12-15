@@ -887,7 +887,7 @@ function Invoke-SelfTest {
         $rdp = Get-BastionRemoteDesktopSystemStatus
         $detail = ("group={0}; system={1}; TermService={2}/{3}" -f $rdg.Label, $rdp.SystemLabel, $rdp.ServiceStatus, $rdp.ServiceStartType)
         if ($rdg.Label -eq "LOCKED" -and $rdp.SystemLabel -eq "DENIED") {
-            Add-Good "RDP triad" "Firewall locked + system denied" $detail "Full host needs OPEN group + ALLOWED + TermService"
+            Add-Good "RDP triad" "Firewall locked + system denied" $detail "To host Remote Desktop, turn it on in Settings > System > Remote Desktop"
         } elseif ($rdg.Label -eq "LOCKED") {
             Add-Good "RDP triad" "Firewall group locked" $detail "System host may still be ALLOWED; optional RdpHostLock section"
         } elseif ($rdp.SystemLabel -eq "ALLOWED" -and $rdg.Label -eq "OPEN") {

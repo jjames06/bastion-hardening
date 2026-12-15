@@ -621,7 +621,6 @@ Describe "Remote access screens open Windows' own setting and never turn firewal
         Mock Set-NetFirewallRule { foreach ($r in @($InputObject)) { if ($r) { $r.Enabled = [string]$Enabled } } }
         Mock Start-Process { [void]$script:Started.Add([string]$FilePath) }
         Mock Set-ItemProperty { }
-        Mock Enable-BastionRemoteDesktopSystem { $true }
         Mock Get-BastionRemoteDesktopSystemStatus { [PSCustomObject]@{ SystemLabel = "DENIED"; fDenyTSConnections = 1; SystemAllowed = $false; ServiceStatus = "Stopped"; ServiceStartType = "Manual" } }
         Mock Write-BastionRemoteAccessStatusBlock { }
         Mock Read-MenuChoice { if ($script:Answers.Count -gt 0) { $script:Answers.Dequeue() } else { "0" } }
@@ -644,7 +643,6 @@ Describe "Remote access screens open Windows' own setting and never turn firewal
         Show-RemoteDesktopRecoveryMenu
         @($script:Started) | Should -Be @("ms-settings:remotedesktop")
         Get-TurnedOnCount | Should -Be 0
-        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
         Should -Invoke Set-ItemProperty -Times 0 -Exactly
         ($script:Shown -join "`n") | Should -Match "Windows turns on only what Remote Desktop needs"
     }
@@ -653,7 +651,6 @@ Describe "Remote access screens open Windows' own setting and never turn firewal
         foreach ($a in @($_, "0")) { $script:Answers.Enqueue($a) }
         Show-RemoteDesktopRecoveryMenu
         Get-TurnedOnCount | Should -Be 0
-        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
         Should -Invoke Set-ItemProperty -Times 0 -Exactly -ParameterFilter { $Name -eq "fDenyTSConnections" -and [int]$Value -eq 0 }
     }
 
@@ -680,7 +677,6 @@ Describe "Remote access screens open Windows' own setting and never turn firewal
         foreach ($a in @($_, "1", "0", "0")) { $script:Answers.Enqueue($a) }
         Show-RemoteAccessRecoveryMenu
         Get-TurnedOnCount | Should -Be 0
-        Should -Invoke Enable-BastionRemoteDesktopSystem -Times 0 -Exactly
         ($script:Shown -join "`n") | Should -Not -Match "Enable all three"
     }
 }
@@ -797,5 +793,62 @@ Describe "The note about remote access rules Undo left off is true for every gro
         $n | Should -Match "so Undo does not turn them on"
         $n | Should -Match "Windows turns on only the rules it needs"
         $n | Should -Match "Remote Assistance"
+    }
+}
+
+Describe "Nothing in Bastion turns Remote Desktop on, and no text says it does (review 7)" {
+    BeforeAll {
+        $script:SrcFiles = @(Get-ChildItem -LiteralPath (Join-Path $script:BastionRepoRoot "src") -Filter *.ps1 -File)
+        $script:DocFiles = @(Get-ChildItem -LiteralPath (Join-Path $script:BastionRepoRoot "docs") -Filter *.md -File -Recurse) +
+            @(Get-Item -LiteralPath (Join-Path $script:BastionRepoRoot "README.md"))
+    }
+
+    It "the old helper that allowed Remote Desktop (fDenyTSConnections 0, TermService Automatic) is gone" {
+        Get-Command Enable-BastionRemoteDesktopSystem -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        foreach ($file in $script:SrcFiles) {
+            [IO.File]::ReadAllText($file.FullName) | Should -Not -Match 'Enable-BastionRemoteDesktopSystem' -Because $file.Name
+        }
+    }
+
+    It "no command in src writes fDenyTSConnections with the value 0" {
+        $hits = [System.Collections.Generic.List[string]]::new()
+        foreach ($file in $script:SrcFiles) {
+            $tokens = $null; $errs = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errs)
+            $cmds = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+            foreach ($c in $cmds) {
+                $text = $c.Extent.Text
+                if ($text -notmatch 'fDenyTSConnections') { continue }
+                $name = [string]$c.GetCommandName()
+                $writes = ($name -match '^(Set|New)-ItemProperty$') -or ($name -match '^reg(\.exe)?$')
+                if (-not $writes) { continue }
+                if ($text -match '-Value\s+(\(\s*)?0\b' -or $text -match '/d\s+0\b' -or $text -match '-Value\s+\$false') {
+                    [void]$hits.Add(("{0}:{1}: {2}" -f $file.Name, $c.Extent.StartLineNumber, $text))
+                }
+            }
+            $raw = [IO.File]::ReadAllText($file.FullName)
+            foreach ($m in [regex]::Matches($raw, 'fDenyTSConnections"?\s*(=|,)\s*0\b')) { [void]$hits.Add(("{0}: {1}" -f $file.Name, $m.Value)) }
+        }
+        @($hits) | Should -BeNullOrEmpty
+    }
+
+    It "no text in src or docs says Recovery turns Remote Desktop or remote access on: '<_>'" -ForEach @(
+        "Remote access can reverse",
+        "Remote access \(system allow",
+        "system allow \+ TermService",
+        "optional system allow / TermService",
+        "Full RDP host needs OPEN",
+        "full RDP needs OPEN",
+        "Enable the firewall group you need",
+        "also allow system RDP and TermService",
+        "reversible via Recovery or Undo",
+        "Recovery remote access path",
+        "Re-open only if needed: Recovery",
+        "and \*{0,2}RDP host prior\*{0,2} \(when"
+    ) {
+        $pattern = $_
+        foreach ($file in @($script:SrcFiles) + @($script:DocFiles)) {
+            [IO.File]::ReadAllText($file.FullName) | Should -Not -Match $pattern -Because $file.FullName
+        }
     }
 }

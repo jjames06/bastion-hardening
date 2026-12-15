@@ -53,7 +53,7 @@ Every `src\Bastion.*.ps1`, the bootstrap, the `.bat`, and `tools\*.ps1` starts w
 | `src/Bastion.Core.ps1` | Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module. |
 | `src/Bastion.Cve.ps1` | Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default. |
 | `src/Bastion.Dns.ps1` | Preferred DNS provider catalog, per-interface DoH (DohFlags=17 + template), apply/restore of DNS. Snapshot is DPAPI-protected in undo. |
-| `src/Bastion.Harden.ps1` | Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host allow/deny. |
+| `src/Bastion.Harden.ps1` | Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host status and deny. |
 | `src/Bastion.Init.ps1` | First module. Declares $script: paths, stats, catalogs, DPAPI entropy salt. No functions. |
 | `src/Bastion.Menus.ps1` | Interactive UI. Most menus save preferences only. Windows changes when Apply (8) or the documented NOW paths run (browsers, uninstall, DNS A, Recovery). |
 | `src/Bastion.Network.ps1` | Optional workstation LAN hygiene (outbound leak-ish settings). Recovery fingerprints the live gateway; it does not assume a Bell GigaHub. |

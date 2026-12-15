@@ -18,6 +18,25 @@ look like** comes from Bastion: the exact words or numbers may differ a little, 
 must be the same. If you see something different, stop, write down what you saw (a photo of the
 screen is fine) and carry on only if the step says you can.
 
+## How you will know Undo put everything back
+
+Step 5 gives you two commands. `Save-TestState <name>` saves what Bastion can change (service
+start types, the incoming firewall rules of the groups Bastion locks, the firewall on/off and
+default settings, each network adapter's DNS servers, and whether Remote Desktop is allowed)
+into five small files in `C:\BastionTest\<name>`. `Compare-TestState <a> <b>` compares two saves
+and prints one line per file: `same`, or how many lines differ and which.
+
+You save before Apply and again after Undo, then compare. Every file must say `same`, with only
+these planned exceptions, which each step names again:
+
+- Remote Desktop stays **off** after Undo, even if it was on before (`rdp.csv`).
+- Firewall rules for Remote Desktop, Remote Assistance, Windows Remote Management and File and
+  Printer Sharing stay **off** after Undo, even if they were on before (`firewall.csv`).
+- Remote Registry ends **Disabled**, the way Windows ships it (`services.csv`).
+
+Anything else that differs is a finding: write it down and do not release until it is
+explained.
+
 ## Before you start
 
 - **Use a PC you can afford to reset.** Apply really changes Windows. A spare PC, or a PC whose
@@ -29,7 +48,7 @@ screen is fine) and carry on only if the step says you can.
 - **Sign in with one Windows account and stay on it** for the whole test. Bastion protects its
   undo record so only the account that ran Apply can read it.
 - You need: the release zip `bastion-hardening-v16.0.2.zip`, about an hour and a half, and a
-  notes file (see "Recording results" at the end). Part G also needs the 16.0 zip; step 28 says
+  notes file (see "Recording results" at the end). Part G also needs the 16.0 zip; step 33 says
   where to get it.
 - Every PowerShell command below is typed into **Windows PowerShell opened as administrator**
   (press Start, type `powershell`, right-click **Windows PowerShell**, choose **Run as
@@ -169,7 +188,7 @@ screen is fine) and carry on only if the step says you can.
    C:\ProgramData\Bastion, a folder only administrators can change. It copied ... from the older
    folder C:\Temp\Bastion." Write it down.
 
-10a. **Only one Bastion window.** Leave that window open and double-click
+11. **Only one Bastion window.** Leave that window open and double-click
    `Bastion-Hardening.bat` again (click **Yes**).
 
    Expected: the second window shows a line that should look like "Another Bastion window is
@@ -177,7 +196,7 @@ screen is fine) and carry on only if the step says you can.
    here, ..." and "Press any key to exit...". It never shows the main menu. Press a key to
    close it. The first window still works.
 
-10b. **(Optional, needs a second Windows account that is a standard user.) A standard account
+12. **(Optional, needs a second Windows account that is a standard user.) A standard account
    cannot stop Bastion.** Exit Bastion with `0`. Sign in to the standard account with **Switch
    user** (do not sign out of the administrator account), open Windows PowerShell (not as
    administrator) and run:
@@ -193,7 +212,7 @@ screen is fine) and carry on only if the step says you can.
    is open, start `Bastion-Hardening.bat` a second time: it must still say "Another Bastion
    window is already open". Exit both, then close the standard account's PowerShell window.
 
-11. **Choose only the sections Undo can reverse.** Press `4` and Enter (Hardening sections).
+13. **Choose only the sections Undo can reverse.** Press `4` and Enter (Hardening sections).
     Then: press `N` and Enter (all off); press `1` (Firewall), `2` (HighRiskServices), `6` (DNS)
     and `18` (RdpHostLock), each followed by Enter; then `C` and Enter to save.
 
@@ -206,7 +225,7 @@ screen is fine) and carry on only if the step says you can.
     covers them), so they would make the "back to before" check fail for reasons that are not
     bugs.
 
-12. **Dry Run.** Press `1` and Enter.
+14. **Dry Run.** Press `1` and Enter.
 
     Expected: a report that lists each of the four sections and what Apply would change, and a
     summary line with counts. The report says it is a preview. Press a key to return to the
@@ -217,7 +236,7 @@ screen is fine) and carry on only if the step says you can.
 
 ## Part D: Apply twice, then Undo
 
-13. **Create a restore point.** Press `13` and Enter, and follow the prompts to create a named
+15. **Create a restore point.** Press `13` and Enter, and follow the prompts to create a named
     restore point (for example `Before Bastion 16.0.2 test`).
 
     Expected: a message that the restore point was created. Back at the main menu, the restore
@@ -225,7 +244,7 @@ screen is fine) and carry on only if the step says you can.
     (System Protection off), turn it on first: press Start, type `sysdm.cpl`, open **System
     Protection**, select the system drive, **Configure**, **Turn on system protection**.
 
-14. **First Apply.** Press `8` and Enter. Answer the prompts and type `YES` (capitals) when
+16. **First Apply.** Press `8` and Enter. Answer the prompts and type `YES` (capitals) when
    asked. (If Bastion first says "Bastion found an undo record from an older version", this PC
     still has a record from an earlier Bastion. This test needs a fresh record, so type `Y` and
     Enter, then carry on. Write it down.)
@@ -242,8 +261,8 @@ screen is fine) and carry on only if the step says you can.
     `dns.csv` and `rdp.csv` each show some lines that differ (Bastion changed them);
     `profiles.csv` may show differences too. Write down the counts.
 
-15. **Second Apply with another DNS provider.** In Bastion press `D` and Enter, pick a
-    **different** provider from the one in step 11 (for example Cloudflare if you had Quad9),
+17. **Second Apply with another DNS provider.** In Bastion press `D` and Enter, pick a
+    **different** provider from the one in step 13 (for example Cloudflare if you had Quad9),
     and go back to the main menu without pressing `A` in the DNS menu. Then press `8` and Enter
     again, answer the prompts the same way and type `YES`.
 
@@ -252,7 +271,7 @@ screen is fine) and carry on only if the step says you can.
     changed). Failed is 0. This is the case 16.0.2 fixes: earlier versions forgot your real
     settings here.
 
-16. **The YES prompt refuses lower-case yes.** Press `9` and Enter (Recovery / fix), then `1`
+18. **The YES prompt refuses lower-case yes.** Press `9` and Enter (Recovery / fix), then `1`
     and Enter (Undo last Apply). At `Type YES to attempt Undo`, type `yes` (lower case) and
     press Enter.
 
@@ -261,9 +280,9 @@ screen is fine) and carry on only if the step says you can.
     back at the Recovery menu and nothing was undone. (Optional check: `Save-TestState
     after-no` and `Compare-TestState after-apply1 after-no`: `services.csv`, `firewall.csv`,
     `profiles.csv` and `rdp.csv` end in `same`; only `dns.csv` differs, because of the provider
-    change in step 15.)
+    change in step 17.)
 
-17. **Undo.** Still in Recovery, press `1` and Enter, type `YES` (capitals) and press Enter.
+19. **Undo.** Still in Recovery, press `1` and Enter, type `YES` (capitals) and press Enter.
 
     Expected: lines that should look like "Service LanmanServer start type restored to
     Automatic", "Firewall profile Public restored (...)", "[DNS] Restoring prior DNS from
@@ -282,7 +301,7 @@ screen is fine) and carry on only if the step says you can.
     line saying the DNS or Remote Desktop settings could not be read. Press a key, then `0` and
     Enter to return to the main menu.
 
-18. **Confirm the PC is back to before the FIRST Apply.** In PowerShell run:
+20. **Confirm the PC is back to before the FIRST Apply.** In PowerShell run:
 
     ```powershell
     Save-TestState after-undo
@@ -290,11 +309,12 @@ screen is fine) and carry on only if the step says you can.
     ```
 
     Expected: three lines that end in `same`, and two that differ only as described:
-    - `services.csv` same (every Bastion service has its start type from step 9; Print Spooler
+    - `services.csv` same (every Bastion service has its start type from step 9, except that
+      Remote Registry ends Disabled if step 9 showed it Manual or Automatic; Print Spooler
       is still Disabled, as you set it in step 8).
     - `profiles.csv` same (Windows Firewall on, and default inbound and outbound, as before).
     - `dns.csv` same (each network adapter has the DNS servers it had in step 9, not the
-      provider from step 11 or step 15).
+      provider from step 13 or step 17).
     - `firewall.csv` differs **only** in rules of the Remote Desktop, Windows Remote Management,
       Remote Assistance and File and Printer Sharing groups that were on before: they stay off.
       Every Network Discovery and mDNS rule is exactly as before (the rule you turned off in
@@ -302,14 +322,37 @@ screen is fine) and carry on only if the step says you can.
     - `rdp.csv` differs: Remote Desktop is now **off** (`fDenyTSConnections` 1) and Remote
       Desktop Services is Manual and not running. That is the 16.0.2 rule, not a bug.
 
-    Then follow Bastion's note to turn Remote Desktop back on yourself: **Settings > System >
-    Remote Desktop**, switch **On**. Expected: the switch shows **On** and Windows turns the
-    Remote Desktop firewall rules on by itself. This checks that the words in the note work.
-
     If anything else differs, copy the whole output into your notes. That is a finding: do not
     release until it is explained.
 
-19. **Undo with nothing left to undo.** In Bastion press `9`, then `1`.
+21. **Flip the Windows Remote Desktop switch once and see what Windows turns on.** Bastion's
+    note and its Recovery screen send you to this switch instead of turning Remote Desktop on
+    themselves, so check that the switch alone is enough. In PowerShell run
+    `Save-TestState before-switch`. Then press Start, open **Settings > System > Remote
+    Desktop**, set **Remote Desktop** to **On** and confirm. In PowerShell run:
+
+    ```powershell
+    Save-TestState after-switch
+    Compare-TestState before-switch after-switch
+    Get-NetFirewallRule -DisplayGroup "Remote Desktop" -Direction Inbound | Select-Object DisplayName, Enabled
+    (Get-Service -Name TermService).Status
+    ```
+
+    Expected:
+    - `rdp.csv` differs: `fDenyTSConnections` went from 1 to 0 (Remote Desktop is allowed).
+    - `firewall.csv` differs **only** in Remote Desktop rules that are now `True`. Write down
+      which ones Windows turned on (the list printed below the compare). No Remote Assistance,
+      Windows Remote Management, File and Printer Sharing or Network Discovery rule changed.
+    - `services.csv`, `profiles.csv` and `dns.csv` say `same`.
+    - The last line says `Running` (Windows started Remote Desktop Services by itself).
+
+    Now set the switch back to **Off** and confirm, then run `Save-TestState after-switch-off`
+    and `Compare-TestState before-switch after-switch-off`. Expected: `rdp.csv` says `same`.
+    Write down what `firewall.csv` says: if Windows left any Remote Desktop rule on, turn them
+    off with `Get-NetFirewallRule -DisplayGroup "Remote Desktop" | Disable-NetFirewallRule`
+    (that is how Windows behaves, not a Bastion bug, but we want to know it).
+
+22. **Undo with nothing left to undo.** In Bastion press `9`, then `1`.
 
     Expected: a line that should look like "There is nothing to undo: Bastion has no record of
     an Apply on this PC since the last Undo." and "Nothing was changed". Bastion does **not**
@@ -320,12 +363,12 @@ screen is fine) and carry on only if the step says you can.
 This proves Undo brings back the state from before the **latest** Apply and does not undo a
 change you made yourself after the first Undo.
 
-20. **Make your own changes.** If you closed PowerShell since step 7, paste the block from
-    step 5 and the first line of step 7 (`$nd = ...`) again. Turn **Remote Desktop** **Off** in **Settings > System > Remote
-    Desktop**. Then in PowerShell run:
+23. **Make your own changes.** If you closed PowerShell since step 7, paste the block from
+    step 5 and the first line of step 7 (`$nd = ...`) again. Make sure **Remote Desktop** is
+    **Off** in **Settings > System > Remote Desktop**. Then in PowerShell run:
 
     ```powershell
-    Set-Service -Name RemoteRegistry -StartupType Disabled
+    Set-Service -Name SSDPSRV -StartupType Disabled
     $nd[0] | Disable-NetFirewallRule
     $nic = Get-NetAdapter | Where-Object Status -eq "Up" | Sort-Object ifIndex | Select-Object -First 1
     Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses 8.8.4.4
@@ -335,20 +378,21 @@ change you made yourself after the first Undo.
     ```
 
     Expected: the name of your network adapter (for example `Ethernet` or `Wi-Fi`; write it
-    down), `Saved before2`, then `services.csv` (RemoteRegistry), `firewall.csv` (the first rule
+    down), `Saved before2`, then `services.csv` (SSDPSRV, SSDP Discovery, which Windows ships
+    as Manual), `firewall.csv` (the first rule
     from step 7), `dns.csv` (your adapter now shows `8.8.4.4`, a server you set by hand) and
     `rdp.csv` each show differences. That is your own change.
 
-21. **Apply again.** In Bastion press `8` and Enter, answer the prompts and type `YES`.
+24. **Apply again.** In Bastion press `8` and Enter, answer the prompts and type `YES`.
 
     Expected: a SUMMARY with Failed 0.
 
-22. **Undo again.** Press `9`, then `1`, type `YES`.
+25. **Undo again.** Press `9`, then `1`, type `YES`.
 
     Expected: a green line that should look like "Undo finished: restored N, could not restore
     0."
 
-23. **Confirm the PC is back to before the SECOND Apply.** In PowerShell run:
+26. **Confirm the PC is back to before the SECOND Apply.** In PowerShell run:
 
     ```powershell
     Save-TestState after-undo2
@@ -356,34 +400,35 @@ change you made yourself after the first Undo.
     ```
 
     Expected: five lines that each end in `same` (if a Remote Desktop, Remote Assistance or File
-    and Printer Sharing rule was on in `before2`, it stays off: that is expected, as in step 18).
+    and Printer Sharing rule was on in `before2`, it stays off: that is expected, as in step 20).
     In particular Remote Desktop is still **Off**,
-    RemoteRegistry is still **Disabled**, Print Spooler is still **Disabled**, the first rule
+    SSDPSRV is still **Disabled** (your change), Print Spooler is still **Disabled**, the first rule
     from step 7 is still off, and your adapter's DNS is `8.8.4.4` again (not the DNS from step 9
     and not Bastion's provider). If Remote Desktop came back **On** or the DNS is not `8.8.4.4`,
     that is the bug 16.0.2 fixes: record it as a FAIL.
 
-24. **Reboot and check again.** Restart the PC, open administrator PowerShell, paste the block
+27. **Reboot and check again.** Restart the PC, open administrator PowerShell, paste the block
     from step 5 again, then run `Save-TestState after-reboot` and
     `Compare-TestState before2 after-reboot`.
 
-    Expected: the same result as step 23.
+    Expected: the same result as step 26.
 
-25. **Put your own changes back.** In PowerShell run:
+28. **Put your own changes back.** In PowerShell run:
 
     ```powershell
-    Set-Service -Name RemoteRegistry -StartupType Manual
+    Set-Service -Name SSDPSRV -StartupType Manual
     Set-Service -Name Spooler -StartupType Automatic
     Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ResetServerAddresses
     ```
 
-    (Use the start types `before\services.csv` shows if they differ.) Turn Remote Desktop back
-    to how you like it. Expected: no output. If you closed PowerShell since step 20, run the
-    `$nic = ...` line from step 20 first.
+    (Use the start types `before\services.csv` shows if they differ. Leave Remote Registry as
+    it is: Windows ships it Disabled.) Turn Remote Desktop back
+    to how you like it. Expected: no output. If you closed PowerShell since step 23, run the
+    `$nic = ...` line from step 23 first.
 
 ## Part F: error messages
 
-26. **A damaged copy stops safely.** Close Bastion if it is open. In File Explorer open
+29. **A damaged copy stops safely.** Close Bastion if it is open. In File Explorer open
     `C:\BastionTest\spare-copy\src`, right-click `Bastion.Dns.ps1`, choose **Open with** >
     **Notepad**, change one letter in any comment line (a line that starts with `#`), save and
     close. Then double-click `C:\BastionTest\spare-copy\Bastion-Hardening.bat` and click
@@ -402,7 +447,7 @@ change you made yourself after the first Undo.
     Press a key to close it. Then delete the spare copy:
     `Remove-Item C:\BastionTest\spare-copy -Recurse -Force`.
 
-27. **Optional: a damaged undo record.** Bastion shows its data folder when you exit (main
+30. **Optional: a damaged undo record.** Bastion shows its data folder when you exit (main
     menu `0`: a line should look like "Exiting Bastion. Files under: C:\ProgramData\Bastion").
     In PowerShell run:
 
@@ -417,7 +462,7 @@ change you made yourself after the first Undo.
     file was left in place. Bastion does **not** ask for YES. Press a key, then `0` to exit.
     Then delete the test file: `Remove-Item "C:\ProgramData\Bastion\Bastion-LastApply.json"`.
 
-27a. **A save that does not work: Apply changes nothing in that part.** Close Bastion. In
+31. **A save that does not work: Apply changes nothing in that part.** Close Bastion. In
     PowerShell, stop administrators from adding files to the data folder for a moment:
 
     ```powershell
@@ -425,7 +470,7 @@ change you made yourself after the first Undo.
     Save-TestState before-savefail
     ```
 
-    Start Bastion, check the four sections from step 11 are chosen, press `8`, type `YES`.
+    Start Bastion, check the four sections from step 13 are chosen, press `8`, type `YES`.
 
     Expected: for each part, a red line that should look like "Windows Firewall: nothing was
     changed. Bastion saves what it is about to change before it changes it, so Undo can put it
@@ -442,7 +487,7 @@ change you made yourself after the first Undo.
     Expected: the `icacls` line says it processed 1 file, and five lines that each end in
     `same` (Apply changed nothing). If anything differs, that is a finding.
 
-27b. **Optional: a data folder Bastion did not make is never used.** Close Bastion. In
+32. **Optional: a data folder Bastion did not make is never used.** Close Bastion. In
     PowerShell:
 
     ```powershell
@@ -468,7 +513,7 @@ change you made yourself after the first Undo.
 ran. 16.0.2 therefore asks you, once, before it uses such a record. This part checks the
 question appears and that both answers do what they say. Do Parts A to F first.
 
-28. **Get 16.0.** Open https://github.com/jjames06/bastion-hardening/releases/tag/v16.0 in a
+33. **Get 16.0.** Open https://github.com/jjames06/bastion-hardening/releases/tag/v16.0 in a
     browser, download `bastion-hardening-v16.0.zip` and `SHA256SUMS.txt` into `C:\BastionTest`,
     then in PowerShell run:
 
@@ -481,27 +526,28 @@ question appears and that both answers do what they say. Do Parts A to F first.
     `SHA256SUMS.txt` (letter case does not matter). Extract the zip with **Extract All...** into
     `C:\BastionTest`. Expected: a folder `C:\BastionTest\bastion-hardening-v16.0`.
 
-29. **Apply and Undo with 16.0.** Close Bastion 16.0.2 if it is open. Start
+34. **Apply and Undo with 16.0.** Close Bastion 16.0.2 if it is open. Start
     `C:\BastionTest\bastion-hardening-v16.0\Bastion-Hardening.bat` (click **Yes**). Choose the
-    same four sections as in step 11, then press `8`, type `YES`. Then press `9`, `1`, type
+    same four sections as in step 13, then press `8`, type `YES`. Then press `9`, `1`, type
     `YES`. Exit with `0`.
 
     Expected: the banner shows **16.0**; Apply and Undo both finish. (16.0 may print things
     16.0.2 fixes; that is fine here.)
 
-30. **Change something yourself.** In PowerShell (paste the block from step 5 first if you
+35. **Change something yourself.** In PowerShell (paste the block from step 5 first if you
     closed the window):
 
     ```powershell
-    Set-Service -Name RemoteRegistry -StartupType Disabled
+    Set-Service -Name SSDPSRV -StartupType Disabled
     Save-TestState before3
     ```
 
-    Expected: `Saved before3`.
+    Expected: `Saved before3`. (The 16.0 record from step 34 says SSDP Discovery was Manual, so
+    if Bastion wrongly used that old record, Undo would set it back to Manual.)
 
-31. **Apply with 16.0.2 and answer the question with a wrong letter, then Y.** Start
+36. **Apply with 16.0.2 and answer the question with a wrong letter, then Y.** Start
     `C:\BastionTest\bastion-hardening-v16.0.2\Bastion-Hardening.bat`, check the same four
-    sections are chosen (step 11) and press `8`.
+    sections are chosen (step 13) and press `8`.
 
     (When 16.0.2 starts, a line should look like "Bastion now keeps its records in
     C:\ProgramData\Bastion ... It copied Bastion-Config.json, Bastion-LastApply.json from the
@@ -520,7 +566,7 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Type `y` (lower case) and Enter. Expected: a line that should look like "Type a capital Y or
     capital N" and the question again. Nothing has changed yet.
 
-    Type `Y` and Enter (you did run Undo in step 29, so Y is right here). Expected: a line that
+    Type `Y` and Enter (you did run Undo in step 34, so Y is right here). Expected: a line that
     should look like "The old undo record will be set aside (kept for support) when you type
     YES. If you cancel, it stays as it is." Then the restore point question and the YES prompt.
 
@@ -532,7 +578,7 @@ question appears and that both answers do what they say. Do Parts A to F first.
     then Apply finishes with Failed 0. Check that the `.undone-` file is now in
     `C:\ProgramData\Bastion`.
 
-32. **Undo with 16.0.2 and check your change was kept.** Press `9`, `1`. Bastion does **not**
+37. **Undo with 16.0.2 and check your change was kept.** Press `9`, `1`. Bastion does **not**
     ask the older-record question again. Before the YES prompt it lists what it will put back
     (a line should look like "Undo will put back what Bastion recorded before Apply:" followed by
     services, firewall rules, DNS and Remote Desktop). Type `YES`. Then in PowerShell:
@@ -543,11 +589,11 @@ question appears and that both answers do what they say. Do Parts A to F first.
     ```
 
     Expected: five lines that end in `same` (remote-access firewall rules that were on before
-    stay off, as in step 18). RemoteRegistry is still **Disabled** (your change from step 30).
-    If RemoteRegistry is back to Manual, record a FAIL.
+    stay off, as in step 20). SSDPSRV is still **Disabled** (your change from step 35).
+    If SSDPSRV is back to Manual, record a FAIL.
 
-33. **Now the N answer.** In PowerShell run
-    `Set-Service -Name RemoteRegistry -StartupType Manual`. Repeat step 29 (Apply and Undo with
+38. **Now the N answer.** In PowerShell run
+    `Set-Service -Name RemoteRegistry -StartupType Manual`. Repeat step 34 (Apply and Undo with
     16.0). Then make your own change again and save it:
 
     ```powershell
@@ -555,12 +601,12 @@ question appears and that both answers do what they say. Do Parts A to F first.
     Save-TestState before4
     ```
 
-    Start 16.0.2 and press `8`. Expected: the same question as in step 31. Type `N` and Enter.
+    Start 16.0.2 and press `8`. Expected: the same question as in step 36. Type `N` and Enter.
     Expected: no "set aside" line; the YES prompt comes next. Type `YES`. Apply finishes with
     Failed 0. (In real use N is the recommended answer when you are not sure, because it keeps
     your only undo; this step shows what N costs when you did already run Undo.)
 
-34. **Undo after N.** Press `9`, `1`, type `YES`. Then in PowerShell:
+39. **Undo after N.** Press `9`, `1`, type `YES`. Then in PowerShell:
 
     ```powershell
     Save-TestState after-undo4
@@ -575,15 +621,15 @@ question appears and that both answers do what they say. Do Parts A to F first.
     read and change this PC's settings. Windows ships it Disabled, so Undo kept it Disabled. If
     you need it, open Services ...". If RemoteRegistry is Manual now, record a FAIL.
     `dns.csv`, `rdp.csv` and `profiles.csv` end in `same`. `firewall.csv` may also list Network
-    Discovery rules that are on in `before4` but off now: 16.0's own Undo (step 33) turned on
+    Discovery rules that are on in `before4` but off now: 16.0's own Undo (step 38) turned on
     every rule in the group, while 16.0.2 turns on only the rules Windows itself turns on by
-    default, because a 16.0 record does not say which were on (step 34a checks this). Any other
+    default, because a 16.0 record does not say which were on (step 40 checks this). Any other
     difference is a finding. After the line "Undo finished" (not before YES), another cyan line
     should look like "Note: Firewall group 'Network Discovery': this undo record is from an
     older Bastion and does not say which of its rules were on, so Bastion turned on only the
     12 rule(s) Windows itself turns on by default and left the other 15 off." (the numbers can
     differ on another Windows build).
-34a. **The group equals Windows' own default.** In PowerShell run:
+40. **The group equals Windows' own default.** In PowerShell run:
 
     ```powershell
     $def = Get-Item "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Defaults\FirewallPolicy\FirewallRules"
@@ -592,15 +638,15 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
     Expected: no output (every Network Discovery and mDNS incoming rule is exactly as Windows
     ships it). Any line printed is a FAIL; paste it.
-34b. **Recovery's LAN screen turns on only Windows' default rules.** In PowerShell run
+41. **Recovery's LAN screen turns on only Windows' default rules.** In PowerShell run
     `Get-NetFirewallRule -DisplayGroup "Network Discovery","mDNS","File and Printer Sharing" -Direction Inbound | Disable-NetFirewallRule`.
     In Bastion press `9`, `3`, `2`, `4`, type `YES`, press a key, then `0` back to the main menu.
     Expected: Bastion says "only the ones Windows turns on by default" for Network Discovery
     (left 15 off) and mDNS, and for File and Printer Sharing that Windows turns none on by
     default and where to turn sharing on (Advanced sharing settings > Private networks). Run
-    the step 34a command again, adding "File and Printer Sharing" to the list of groups.
+    the step 40 command again, adding "File and Printer Sharing" to the list of groups.
     Expected: no output. Any line printed is a FAIL; paste it.
-34c. **Remote access screens open Windows' own setting and turn nothing on.** In PowerShell run
+42. **Remote access screens open Windows' own setting and turn nothing on.** In PowerShell run
     `$rb = Get-NetFirewallRule -DisplayGroup "Remote Desktop","Remote Assistance","Windows Remote Management" -Direction Inbound | Where-Object Enabled -eq True | Measure-Object | ForEach-Object Count; $rb`
     and write the number down. In Bastion press `9`, `3`, `1` (Remote access), then `1`
     (Remote Desktop), `1`. Expected: Bastion explains that other computers could sign in, and
@@ -611,12 +657,13 @@ question appears and that both answers do what they say. Do Parts A to F first.
     nothing opens; Bastion says it does not turn it on and shows `winrm quickconfig` as the
     administrator's step. Press a key, `0`, `0`, `0` back to the main menu. Run the PowerShell
     line above again. Expected: the same number as before. A higher number is a FAIL.
-35. **Put things back.** Run `Set-Service -Name RemoteRegistry -StartupType Manual` (or the start
-    type `before\services.csv` shows). Expected: no output.
+43. **Put things back.** Run `Set-Service -Name SSDPSRV -StartupType Manual` and
+    `Set-Service -Name RemoteRegistry -StartupType Disabled` (or the start types
+    `before\services.csv` shows). Expected: no output.
 
 ## Part H: Undo never turns Windows Firewall off or lets incoming connections in
 
-36. **Turn the firewall off for Public networks and allow incoming connections, Apply, then
+44. **Turn the firewall off for Public networks and allow incoming connections, Apply, then
     Undo.** In PowerShell:
 
     ```powershell
@@ -638,26 +685,26 @@ question appears and that both answers do what they say. Do Parts A to F first.
     DefaultOutboundAction` shows `True` for all three, Public inbound `Block`, and Public
     outbound `Block` (your own outbound setting is restored as recorded).
 
-37. **Put it back.** `Set-NetFirewallProfile -Profile Public -DefaultOutboundAction NotConfigured`.
+45. **Put it back.** `Set-NetFirewallProfile -Profile Public -DefaultOutboundAction NotConfigured`.
     Expected: no output.
 
 ## Part I: the old Defender health task from an older Bastion
 
-38. **Set up the old task with 16.0.** Start Bastion 16.0 (from Part G), open Recovery (main
+46. **Set up the old task with 16.0.** Start Bastion 16.0 (from Part G), open Recovery (main
     menu 9) > 6 > Defender > 5, choose 4 and answer Y to install the daily Defender health task.
     Close Bastion. In PowerShell run
     `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).Actions.Arguments`.
     Expected: a path under `C:\Temp\Bastion`.
 
-39. **Start 16.0.2 and answer Y.** Expected, right after start: a yellow line "Important: a
+47. **Start 16.0.2 and answer Y.** Expected, right after start: a yellow line "Important: a
     security risk from an older Bastion", the old script path, and "Type Y to move it, or N to
     turn it off". Type `y` (small). Expected: "Invalid input. Type a capital Y or capital N".
     Type `Y`. Expected: a line that should look like "The daily Defender health task now runs a
-    locked copy from C:\ProgramData\Bastion." Check the arguments again (step 38 command):
+    locked copy from C:\ProgramData\Bastion." Check the arguments again (step 46 command):
     the path is now `C:\ProgramData\Bastion\Bastion-DefenderUpdateHealth.ps1`. Close and start
     Bastion again: no question this time.
 
-40. **Answer N.** Repeat step 38 (16.0 installs the task again in `C:\Temp\Bastion`), start
+48. **Answer N.** Repeat step 46 (16.0 installs the task again in `C:\Temp\Bastion`), start
     16.0.2 and type `N`. Expected: "The old daily Defender health task is turned off." Check:
     `(Get-ScheduledTask -TaskName BastionDefenderUpdateHealth).State` shows `Disabled`. Start
     16.0.2 again: only an information line, no question. Remove the task in Recovery > 6 >
@@ -665,7 +712,7 @@ question appears and that both answers do what they say. Do Parts A to F first.
 
 ## Part J: the CVE revert never puts back a risky setting
 
-41. **Turn WDigest password caching on, fix it, then revert.** In PowerShell:
+49. **Turn WDigest password caching on, fix it, then revert.** In PowerShell:
 
     ```powershell
     Set-ItemProperty -Path HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest -Name UseLogonCredential -Value 1 -Type DWord
@@ -689,7 +736,7 @@ Zip SHA256 (step 2):
 Step 1: PASS
 Step 2: PASS
 ...
-Step 18: FAIL - firewall.csv: 1 line differs (paste output below)
+Step 20: FAIL - firewall.csv: 1 line differs (paste output below)
 ```
 
 - Write PASS only when you saw what the step expects.
@@ -697,4 +744,4 @@ Step 18: FAIL - firewall.csv: 1 line differs (paste output below)
 - Keep the `C:\BastionTest\before`, `before2` and `after-*` folders and the Bastion log (in the
   data folder, `Bastion-Log-*.txt`) until the results are reviewed.
 - When finished, if you want the PC back exactly as it was in every respect, Windows System
-  Restore to the point from step 13 is always available.
+  Restore to the point from step 15 is always available.

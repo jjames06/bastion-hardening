@@ -296,7 +296,7 @@ $script:SectionDocs = [ordered]@{
         Changes = "Enables the firewall on Domain, Private, and Public profiles; sets DefaultInboundAction=Block and leaves DefaultOutboundAction=Allow; disables inbound rule groups for File and Printer Sharing, File and Printer Sharing over SMBDirect (when present), Network Discovery, Remote Assistance, Remote Desktop, Windows Remote Management, and mDNS when those groups are present and enabled."
         Impact  = "Inbound discovery, SMB sharing, RDP, and WinRM from the network are blocked unless you later re-enable specific rules. Outbound apps continue to work. Does not by itself change fDenyTSConnections or TermService (see optional RdpHostLock)."
         Revert  = "Recovery > 3 Network: Remote access (RDP/Assistance/WinRM) and LAN/discovery (File Sharing, Network Discovery, mDNS) with live OPEN/LOCKED status. Recovery > 1 Undo restores tracked groups from last Apply. Or use wf.msc / System Restore."
-        Notes   = "Verify with Get-NetFirewallProfile and Get-NetFirewallRule. Full RDP host needs OPEN Remote Desktop group + system allow + TermService. Dry Run and Audit report the RDP triad (firewall group, system policy, TermService)."
+        Notes   = "Verify with Get-NetFirewallProfile and Get-NetFirewallRule. To use this PC as a Remote Desktop host, turn Remote Desktop on in Settings > System > Remote Desktop (Recovery > 3 Network > Remote access opens it); Windows then turns on only what it needs. Dry Run and Audit report the RDP triad (firewall group, system policy, TermService)."
     }
     "HighRiskServices" = @{
         Intent  = "Turn off local services that are common attack surface or rarely needed on a single hardened workstation."
@@ -343,8 +343,8 @@ $script:SectionDocs = [ordered]@{
     "RdpHostLock" = @{
         Intent  = "Optionally deny this PC as a Remote Desktop host (workstation that should not accept RDP logons)."
         Changes = "When enabled: sets fDenyTSConnections=1 and stops TermService (Remote Desktop Services) with startup Manual. Prior system allow and TermService start type are tracked for Undo."
-        Impact  = "This PC will not accept Remote Desktop sessions until restored. Outbound RDP clients are unaffected. Windows Home may not host RDP even when unlocked."
-        Revert  = "Recovery > 3 Network > Remote access (system allow + TermService), or Undo when RdpHostPrior was saved. Firewall Remote Desktop group is separate (Firewall section)."
+        Impact  = "This PC will not accept Remote Desktop sessions until you turn Remote Desktop on in Windows. Outbound RDP clients are unaffected. Windows Home may not host RDP even when unlocked."
+        Revert  = "Bastion does not turn Remote Desktop back on, and Undo keeps it off. To use it, turn it on in Settings > System > Remote Desktop (Recovery > 3 Network > Remote access explains the risk and opens that page); Windows then turns on only what it needs. Undo sets Remote Desktop Services back to its recorded start type, at most Manual."
         Notes   = "Off by default. Firewall Apply already locks the Remote Desktop inbound group. Use this only if you also want the OS host switch denied."
     }
     "Defender" = @{

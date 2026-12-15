@@ -229,7 +229,7 @@ $Explicit = @{
   "Show-PolicyTasksRecoveryMenu" = "Recovery"
   "Show-SecurityMitigationsRecoveryMenu" = "Recovery"
   "Show-RecoveryMenu" = "Recovery"
-  "Enable-BastionRemoteDesktopSystem" = "Harden"  # low-level used by Apply
+  # Enable-BastionRemoteDesktopSystem was removed in 16.0.2 (Bastion never allows Remote Desktop).
   "Disable-BastionRemoteDesktopSystem" = "Harden"
   "Get-BastionRemoteDesktopSystemStatus" = "Harden"
 

@@ -178,13 +178,13 @@ Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name
 
 **Cause (by design):** Firewall Apply disables inbound rule groups for **Remote Desktop**, **Remote Assistance**, **Windows Remote Management**, **File and Printer Sharing**, **Network Discovery**, and **mDNS**. Profile defaults stay **Inbound=Block**.
 
-**What Bastion does *not* do on Firewall Apply:** It does not rewrite `fDenyTSConnections` or force-stop **TermService**. Optional section **RdpHostLock** (off by default) can deny the OS RDP host on Apply; Recovery Network -> Remote access can reverse it without full Undo.
+**What Bastion does *not* do on Firewall Apply:** It does not rewrite `fDenyTSConnections` or force-stop **TermService**. Optional section **RdpHostLock** (off by default) can deny the OS RDP host on Apply. Bastion and Undo never turn it back on; to use Remote Desktop, turn it on in **Settings > System > Remote Desktop** (Recovery Network -> Remote access explains the risk and opens it).
 
 **Recovery (preferred):** Main menu **9 -> 3 Network**
 
 | Need | Action |
 |------|--------|
-| RDP / Assistance / WinRM | Network -> **Remote access** (firewall groups + optional system allow / TermService) |
+| RDP / Assistance / WinRM | Network -> **Remote access**: lock the groups, or open Windows' own setting to turn one on (Bastion never turns them on; WinRM: an administrator runs `winrm quickconfig`) |
 | File shares / discovery / mDNS | Network -> **LAN / discovery** |
 | DNS back to DHCP | Network -> **Reset DNS to automatic** |
 | DNS back to pre-Bastion servers | Network -> **Restore prior DNS from last Apply snapshot** (v15.8+; encrypted snapshot required) |

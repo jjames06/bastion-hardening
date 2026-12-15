@@ -1,6 +1,6 @@
 # CODEMAP FILE: src/Bastion.Harden.ps1
 # Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
-# Role: Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host allow/deny.
+# Role: Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host status and deny.
 # Called by: Apply, Dry Run, Audit, Recovery.
 # Calls: ProgramDefs, BloatAppxList, WowInstallRoots, StrictHandleExceptionPaths.
 # Invariants: StrictHandle is system-wide; Bastion auto-excepts discovered Wow*.exe and *_loader.dll siblings. Recovery > 6 reverses. Honesty: other titles may still break (issue #18).
@@ -15,7 +15,7 @@
 #   Game DVR silence, OneDrive removal, bloat Appx detection, Defender CFA allow paths,
 #   Defender update health (disk, signature age, TEMP fill files, optional daily task),
 #   World of Warcraft discovery for StrictHandle exceptions, registry soft-set helpers,
-#   suggestion restore, and OS Remote Desktop host allow/deny.
+#   suggestion restore, and OS Remote Desktop host status and deny (Bastion never allows it).
 #
 # Load-order position: 8 of 11 (after Dns, before Apply).
 #   Order: Init, Core, Config, Programs, Services, Browsers, Dns, Harden, Apply, Recovery, Menus.
@@ -1460,45 +1460,6 @@ function Get-BastionRemoteDesktopSystemStatus {
         ServiceStatus      = if ($svc) { [string]$svc.Status } else { "Not found" }
         ServiceStartType   = if ($svc) { [string]$svc.StartType } else { "Not found" }
         ServicePresent     = [bool]$svc
-    }
-}
-
-function Enable-BastionRemoteDesktopSystem {
-    <#
-      Purpose:
-        Allow OS Remote Desktop (fDenyTSConnections=0) and start TermService Automatic.
-
-      When called:
-        Recovery remote access path. Immediate apply.
-
-      Side effects:
-        HKLM Terminal Server registry; TermService start type and Start-Service.
-
-      Undo implications:
-        Firewall group may still block; full RDP needs OPEN group + ALLOWED + service.
-        Reverse: Disable-BastionRemoteDesktopSystem or RdpHostLock Apply.
-    #>
-    # Optional layer beyond firewall groups: Windows "allow remote connections to this computer".
-    try {
-        $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
-        if (-not (Test-Path -LiteralPath $path)) {
-            Write-Status "Terminal Server registry path missing on this edition/build" "Failed"
-            return $false
-        }
-        Set-ItemProperty -Path $path -Name fDenyTSConnections -Value 0 -Type DWord -Force -ErrorAction Stop
-        Write-Status "fDenyTSConnections=0 (system allows Remote Desktop connections)" "Applied"
-        try {
-            Set-Service -Name TermService -StartupType Automatic -ErrorAction Stop
-            Start-Service -Name TermService -ErrorAction Stop
-            Write-Status "TermService: Automatic and running" "Applied"
-        } catch {
-            Write-Status ("TermService start/config failed: {0}. Next step: services.msc -> Remote Desktop Services." -f $_.Exception.Message) "Warn"
-        }
-        Write-Log "Enable-BastionRemoteDesktopSystem done" -NoConsole
-        return $true
-    } catch {
-        Write-Status ("Allow RDP system failed: {0}" -f $_.Exception.Message) "Failed"
-        return $false
     }
 }
 

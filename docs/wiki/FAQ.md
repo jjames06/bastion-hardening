@@ -139,11 +139,11 @@ Open Recovery **→ 2 Services →** Print Spooler (or High-risk services). The 
 
 ## Cannot RDP or use remote tools
 
-Firewall Apply locks remote groups on purpose. Open Recovery **→ 3 Network →** Remote access. Opening remote paths increases attack surface; lock them again when you are idle.
+Firewall Apply locks remote groups on purpose. Open Recovery **→ 3 Network →** Remote access: it explains the risk and opens Windows' own setting (Bastion does not turn remote access on itself), and Windows turns on only what it needs. Remote access increases attack surface; lock it again when you are done.
 
 ## Will Undo put everything back?
 
-**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and RDP host prior (when RdpHostLock ran). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed.
+**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed.
 
 ## Where do I get help?
 

@@ -106,6 +106,9 @@ Print Spooler.
     service; Remote Desktop Services is set back no higher than Manual. If Remote Desktop was
     on before Apply, Bastion says so; to use it again, turn it on in Settings > System >
     Remote Desktop, and give access only to accounts you trust.
+    The old helper that could switch Remote Desktop on is removed from Bastion, the help
+    text and guides now say the same, and a test fails if anything in Bastion writes the
+    setting that allows Remote Desktop.
   - **Remote access rules stay off.** Undo never turns on the firewall rules for Remote
     Desktop, Windows Remote Management, Remote Assistance or File and Printer Sharing, and
     says how to turn each on yourself. Recovery's Remote access screens (main menu 9 > 3 > 1)

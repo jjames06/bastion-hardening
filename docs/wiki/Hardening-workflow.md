@@ -131,7 +131,7 @@ Menu **D** alone never proves DNS changed - only **A** or Apply with DNS on does
 2. Open Bastion elevated with **`Bastion-Hardening.bat`** if it still starts.
 3. Match the symptom in the [Recovery cookbook](Recovery-cookbook) and use hub **9**.
 4. For games: disable system StrictHandle (or add a path exception), **reboot**, confirm, then report name + full `.exe` path - [Games and StrictHandle](Games-and-StrictHandle).
-5. **Undo (9 → 1)** restores tracked services, firewall groups, encrypted DNS snapshot (when present), and RDP host prior (when RdpHostLock ran). It does **not** reinstall Appx/OneDrive or clear browser enterprise policies.
+5. **Undo (9 → 1)** restores tracked services, firewall groups, encrypted DNS snapshot (when present), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does **not** reinstall Appx/OneDrive or clear browser enterprise policies.
 6. **System Restore** remains the strongest full rollback.
 7. Report reproducible bugs with Windows version, Bastion version, menu path, and log lines from the data directory - [Issues](https://github.com/jjames06/bastion-hardening/issues) or [Discussions](https://github.com/jjames06/bastion-hardening/discussions). Support paths: [FAQ - Where do I get help?](FAQ#where-do-i-get-help) and [operationlockedin.com/support](https://www.operationlockedin.com/support).
 

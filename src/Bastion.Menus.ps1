@@ -1200,7 +1200,7 @@ function Show-Help {
         "## Recovery design (option 9) - modular, not bloated",
         "Main menu still has a single Recovery entry. Inside are seven hubs with live status and targeted reverse. Prefer a hub over full Undo when you know what broke.",
         "## Recovery hubs",
-        "1 Undo last hardening - services, firewall groups, encrypted DNS snapshot (when present), and RDP host prior (when RdpHostLock was applied). Partial by design.",
+        "1 Undo last hardening - services, firewall groups, encrypted DNS snapshot (when present), and the Remote Desktop Services start type (when RdpHostLock was applied; Remote Desktop itself stays off). Partial by design.",
         "2 Services - Print Spooler, HighRiskServices stack (file share, UPnP, Remote Registry, ...), Xbox services. Enable one, all present, or re-disable Bastion-style.",
         "3 Network - Remote access (RDP/Assistance/WinRM: lock, or open Windows' own setting; Bastion never turns them on itself), LAN/discovery (turns on only the rules Windows turns on by default), DNS reset to DHCP, restore prior DNS from last Apply snapshot (encrypted).",
         "4 Browser policies - same as main menu 6 for installed Firefox/Chrome/Brave. Default reverts that browser (best-effort).",
