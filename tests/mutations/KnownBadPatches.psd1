@@ -274,7 +274,47 @@
             Id = "release-allows-unreleased-changelog"
             What = "The release check no longer refuses a CHANGELOG that still has an Unreleased section"
             File = "tools/Test-BastionReleaseTag.ps1"
-            Find = "    if (@(`$lines | Where-Object { `$_ -imatch '^##\s+Unreleased' }).Count -gt 0) {"
+            Find = '        if ($atx -or $setext) {'
+            Replace = '        if ($false) {'
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-case-sensitive"
+            What = "The release check finds only 'Unreleased' with a capital U (lowercase slips through)"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "`$atx = `$lines[`$i] -imatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Replace = "`$atx = `$lines[`$i] -cmatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-indent-missed"
+            What = "The release check misses an Unreleased heading indented by spaces"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "-imatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Replace = "-imatch '^#{1,6}\s*\[?Unreleased\b'"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-setext-missed"
+            What = "The release check misses an Unreleased heading underlined with dashes or equals signs"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = '$setext = ($lines[$i] -imatch'
+            Replace = '$setext = $false -and ($lines[$i] -imatch'
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-first-entry-no-date-or-boundary"
+            What = "The release check accepts a first entry with no date, or a longer version such as 16.0.20 for 16.0.2"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "[regex]::Escape(`$version) + ' - [0-9]{4}-[0-9]{2}-[0-9]{2}\s*`$')"
+            Replace = "[regex]::Escape(`$version))"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-empty-changelog-unclear"
+            What = "A CHANGELOG with no entries gives a confusing message instead of the plain one"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = '    if ($null -eq $first) {'
             Replace = '    if ($false) {'
             Tests = @("Version.Tests.ps1")
         }

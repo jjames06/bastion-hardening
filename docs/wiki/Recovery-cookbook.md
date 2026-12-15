@@ -55,7 +55,7 @@ Main menu **9 Recovery / fix** opens a set of **modular hubs**. When you know wh
 
 **Option 2: turn encrypted DNS off.** Follow steps 1 to 3 above, then set each **DNS over HTTPS** setting to **Off** and select **Save**. Your lookups are then sent unencrypted on every network this setting applies to.
 
-**Option 3: use your network's own DNS.** In Bastion, choose **Recovery** (main menu **9**) > **3** Network > **3** (DNS to automatic). This replaces the DNS servers you had set with the ones your network hands out, and removes the encrypted DNS settings Bastion added to this network connection. Windows' own list of encrypted DNS servers keeps the entries Bastion added (for example Cloudflare's); Windows uses one only if your network hands out that same server.
+**Option 3: use your network's own DNS.** In Bastion, choose **Recovery** (main menu **9**) > **3** Network > **3** (DNS to automatic). This sets DNS back to automatic on every network connection Bastion manages (not VPN connections), so they use the DNS servers your network hands out, and removes the encrypted DNS settings on those connections, including any you had set yourself. Windows' own list of encrypted DNS servers keeps the entries Bastion added or changed (for example Cloudflare's); Windows uses one only if your network hands out that same server.
 
 When you are back on a network you trust (for example at home), you can set it back the same way: in Settings choose **On (automatic template)** and turn **Fallback to plaintext** off, or apply DNS again from Bastion's DNS menu (main menu **D**, then **A**). A VPN may set its own DNS while it is connected.
 
