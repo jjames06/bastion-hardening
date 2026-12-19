@@ -143,7 +143,7 @@ Firewall Apply locks remote groups on purpose. Open Recovery **→ 3 Network →
 
 ## Will Undo put everything back?
 
-**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed.
+**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed. On Windows 11, for DNS servers Bastion knows, Undo turns encrypted DNS (DNS over HTTPS) on with no fallback to plain DNS, even if it was off before (if you had set it with fallback on yourself, that connection's setting comes back, but Windows' own list of encrypted DNS servers keeps fallback off for that server); if websites then stop loading on a network that blocks encrypted DNS, see [If websites stop loading after Undo](Recovery-cookbook#if-websites-stop-loading-after-undo).
 
 ## Where do I get help?
 

@@ -30,7 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 | Tests | Tag | Your PC | CI (GitHub Actions) |
 |-------|-----|---------|---------------------|
 | `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths`, `UndoLifecycle`, `RecordTrust`, `RecordWrites`, `LegacyRecord`, `NeverLower`, `RealAcl`, `Wording` | none (pure) | Yes | Yes, on 5.1 and 7 |
-| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths`, `System.NeverLower`, `System.RoundTrip` (except its inventory tests, which are pure) | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
+| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths`, `System.NeverLower`, `System.RoundTrip`, `System.UndoEncryptedDns` (except its inventory tests, which are pure) | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
 
 Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
 

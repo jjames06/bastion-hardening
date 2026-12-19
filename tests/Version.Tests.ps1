@@ -122,7 +122,7 @@ Describe "Release workflow never publishes (review 3, item 8)" {
     }
 
     It "checks the tag against ScriptVersion, runs the full suite and lint before building" {
-        $script:Rel | Should -Match ([regex]::Escape("& ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]`$env:TAG) -ScriptVersion ([string]`$code)"))
+        $script:Rel | Should -Match ([regex]::Escape("& ./tools/Test-BastionReleaseTag.ps1 -Tag ([string]`$env:TAG) -ScriptVersion ([string]`$code) -ChangelogPath CHANGELOG.md"))
         $script:Rel | Should -Match "Invoke-BastionTests.ps1"
         $script:Rel | Should -Match "needs: \[version, test, lint\]"
         $script:Rel | Should -Match "SHA256SUMS.txt"
@@ -171,6 +171,69 @@ Describe "Release tag guard (review 4, L1): tools/Test-BastionReleaseTag.ps1" {
     It "refuses a tag that differs from ScriptVersion, compared byte for byte" {
         { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
         { & $script:Guard -Tag "v16.00.2" -ScriptVersion "16.0.2" } | Should -Throw "*does not match ScriptVersion*"
+    }
+
+    It "refuses to release while CHANGELOG.md has an Unreleased heading: <Label>" -ForEach @(
+        @{ Label = "## Unreleased on top"; Lines = @("# Changelog", "", "## Unreleased (ships with the next version)", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "lowercase"; Lines = @("# Changelog", "", "## unreleased", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "indented 3 spaces"; Lines = @("# Changelog", "", "   ## Unreleased", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "no space after the hashes"; Lines = @("# Changelog", "", "##Unreleased", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "level 3"; Lines = @("# Changelog", "", "### Unreleased", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "bracketed, below the version entry"; Lines = @("# Changelog", "", "## 16.0.3 - 2026-12-20", "", "## [Unreleased]") }
+        @{ Label = "setext with dashes"; Lines = @("# Changelog", "", "Unreleased", "----------", "", "## 16.0.3 - 2026-12-20") }
+        @{ Label = "setext with equals signs"; Lines = @("# Changelog", "", "Unreleased", "==========", "", "## 16.0.3 - 2026-12-20") }
+    ) {
+        $p = Join-Path $TestDrive "CHANGELOG-unreleased.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value $Lines
+        { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p } | Should -Throw "*still has an Unreleased section*Move its notes into the 16.0.3 entry and remove the Unreleased heading*"
+    }
+
+    It "refuses to release when the first CHANGELOG entry is not exactly this version with a date: <Label>" -ForEach @(
+        @{ Label = "an older version on top"; Version = "16.0.3"; Lines = @("# Changelog", "", "## 16.0.2 - 2026-12-14") }
+        @{ Label = "16.0.20 when releasing 16.0.2"; Version = "16.0.2"; Lines = @("# Changelog", "", "## 16.0.20 - 2026-12-20") }
+        @{ Label = "no date"; Version = "16.0.3"; Lines = @("# Changelog", "", "## 16.0.3") }
+        @{ Label = "words instead of a date"; Version = "16.0.3"; Lines = @("# Changelog", "", "## 16.0.3 (not released yet)") }
+        @{ Label = "a date in another format"; Version = "16.0.3"; Lines = @("# Changelog", "", "## 16.0.3 - 20 December 2026") }
+    ) {
+        $p = Join-Path $TestDrive "CHANGELOG-first.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value $Lines
+        { & $script:Guard -Tag "v$Version" -ScriptVersion $Version -ChangelogPath $p } | Should -Throw "*The first entry in CHANGELOG.md*"
+    }
+
+    It "refuses a CHANGELOG with <Label> in plain words" -ForEach @(
+        @{ Label = "no entries"; Lines = @("# Changelog", "", "Every version of Bastion.") }
+        @{ Label = "nothing in it"; Lines = @() }
+    ) {
+        $p = Join-Path $TestDrive "CHANGELOG-empty.md"
+        if ($Lines.Count -eq 0) { [System.IO.File]::WriteAllText($p, "") } else { Set-Content -LiteralPath $p -Encoding UTF8 -Value $Lines }
+        { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p } | Should -Throw "CHANGELOG.md has no '## <version> - <date>' entry. Add it at the top. Nothing was built."
+    }
+
+    It "refuses a CHANGELOG path that does not exist" {
+        { & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath (Join-Path $TestDrive "no-such-CHANGELOG.md") } | Should -Throw "*was not found. Nothing was built.*"
+    }
+
+    It "accepts a CHANGELOG whose first entry is this version with a date and has no Unreleased section" {
+        $p = Join-Path $TestDrive "CHANGELOG-ready.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value @("# Changelog", "", "## 16.0.3 - 2026-12-20", "", "## 16.0.2 - 2026-12-14")
+        & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p | Should -BeExactly "16.0.3"
+    }
+
+    It "accepts the real CHANGELOG.md once the Unreleased notes are folded in (first entry is ScriptVersion with a date)" {
+        # The repository's own file, minus everything from an Unreleased heading to the next "## "
+        # entry: that is the file as a release of ScriptVersion sees it. Read from ScriptVersion, not
+        # a fixed number, so the next release PR (which renames Unreleased) still passes.
+        $real = @(Get-Content -LiteralPath (Join-Path $script:BastionRepoRoot "CHANGELOG.md") -Encoding UTF8)
+        $kept = [System.Collections.Generic.List[string]]::new(); $skip = $false
+        foreach ($l in $real) {
+            if ($l -imatch '^##\s+Unreleased') { $skip = $true; continue }
+            if ($skip -and $l -cmatch '^##\s') { $skip = $false }
+            if (-not $skip) { [void]$kept.Add($l) }
+        }
+        $p = Join-Path $TestDrive "CHANGELOG-folded.md"
+        Set-Content -LiteralPath $p -Encoding UTF8 -Value @($kept)
+        @($kept | Where-Object { $_ -cmatch '^##\s' })[0] | Should -Match ('^## ' + [regex]::Escape($script:Version) + ' - \d{4}-\d{2}-\d{2}$')
+        & $script:Guard -Tag ("v" + $script:Version) -ScriptVersion $script:Version -ChangelogPath $p | Should -BeExactly $script:Version
     }
 
     It "refuses a ScriptVersion that is not a plain version" {
