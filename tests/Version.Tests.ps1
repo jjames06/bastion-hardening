@@ -219,9 +219,10 @@ Describe "Release tag guard (review 4, L1): tools/Test-BastionReleaseTag.ps1" {
         & $script:Guard -Tag "v16.0.3" -ScriptVersion "16.0.3" -ChangelogPath $p | Should -BeExactly "16.0.3"
     }
 
-    It "accepts the real CHANGELOG.md once the Unreleased notes are folded in (the v16.0.2 layout)" {
+    It "accepts the real CHANGELOG.md once the Unreleased notes are folded in (first entry is ScriptVersion with a date)" {
         # The repository's own file, minus everything from an Unreleased heading to the next "## "
-        # entry: that is the file as it was for the v16.0.2 release ("## 16.0.2 - 2026-12-14" first).
+        # entry: that is the file as a release of ScriptVersion sees it. Read from ScriptVersion, not
+        # a fixed number, so the next release PR (which renames Unreleased) still passes.
         $real = @(Get-Content -LiteralPath (Join-Path $script:BastionRepoRoot "CHANGELOG.md") -Encoding UTF8)
         $kept = [System.Collections.Generic.List[string]]::new(); $skip = $false
         foreach ($l in $real) {
@@ -229,10 +230,10 @@ Describe "Release tag guard (review 4, L1): tools/Test-BastionReleaseTag.ps1" {
             if ($skip -and $l -cmatch '^##\s') { $skip = $false }
             if (-not $skip) { [void]$kept.Add($l) }
         }
-        $p = Join-Path $TestDrive "CHANGELOG-v16.0.2.md"
+        $p = Join-Path $TestDrive "CHANGELOG-folded.md"
         Set-Content -LiteralPath $p -Encoding UTF8 -Value @($kept)
-        @($kept | Where-Object { $_ -cmatch '^##\s' })[0] | Should -BeExactly "## 16.0.2 - 2026-12-14"
-        & $script:Guard -Tag "v16.0.2" -ScriptVersion "16.0.2" -ChangelogPath $p | Should -BeExactly "16.0.2"
+        @($kept | Where-Object { $_ -cmatch '^##\s' })[0] | Should -Match ('^## ' + [regex]::Escape($script:Version) + ' - \d{4}-\d{2}-\d{2}$')
+        & $script:Guard -Tag ("v" + $script:Version) -ScriptVersion $script:Version -ChangelogPath $p | Should -BeExactly $script:Version
     }
 
     It "refuses a ScriptVersion that is not a plain version" {

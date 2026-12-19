@@ -18,8 +18,9 @@ and date here when it is published.
   knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in
   Windows' own list), Undo turns DNS over HTTPS on for them, even if it was off before Apply.
   It also turns **Fallback to plaintext** off, so Windows never sends those lookups
-  unencrypted, unless you had set encrypted DNS with fallback on yourself before Apply; then
-  your own setting comes back. We do this because encrypted DNS stops other people on the
+  unencrypted. If you had set encrypted DNS with fallback on yourself before Apply, that
+  connection's setting comes back, but Windows' own list of encrypted DNS servers still has
+  fallback off for that server. We do this because encrypted DNS stops other people on the
   network from reading or changing the names your PC looks up. Undo does not add encrypted DNS
   for a DNS server Bastion does not know (for example your router's own address, which most
   home networks hand out), or when Bastion recorded no DNS servers for that connection.
