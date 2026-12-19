@@ -6,6 +6,7 @@
 #         (git archive); smoke load on Windows PowerShell 5.1 and PowerShell 7; the real
 #         release packer (staged integrity + smoke load + forward-slash zip entries).
 #         Pester on 5.1 and 7; known bad patches (each deliberate bug must make the suite fail).
+#         No em or en dashes in tracked text files (tools/check_dashes.py).
 # Safety: Smoke load only dot-sources modules and probes commands. The System tests (pester and
 #         mutation jobs) do run Apply, Dry Run, Undo and Recovery, but only with every system
 #         command mocked, and only on GitHub-hosted runners, which are disposable.
@@ -26,6 +27,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  dash-check:
+    name: No em or en dashes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Same pinned checkout as the other jobs. SHA pin, not a floating tag.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Standard library only, so the runner's own Python 3 is enough (no setup step, no packages).
+      # Exit 1 names each file and line with a dash; exit 2 means nothing could be checked.
+      - name: Check tracked files for em and en dashes
+        run: |
+          python3 --version
+          python3 -I tools/check_dashes.py
+
   release-safety:
     name: Integrity, smoke load and pack
     runs-on: windows-latest

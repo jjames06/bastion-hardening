@@ -17,3 +17,6 @@ Bastion-Banner.utf8.txt text eol=crlf
 *.jpg binary
 *.ico binary
 *.zip binary
+
+# The dash checker is copied byte for byte from the company copy; LF keeps its SHA-256 the same on every checkout.
+tools/check_dashes.py text eol=lf
