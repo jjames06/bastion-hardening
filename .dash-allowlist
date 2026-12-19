@@ -1,0 +1,4 @@
+# Files that may keep em or en dashes on purpose. Read by tools/check_dashes.py.
+# One path or glob per line, then "#" and the reason. An entry that matches no
+# tracked file fails the check, so remove an entry when its file goes away.
+tools/archive/Bastion-Hardening-v15.8.4-monolith.ps1 # archived backup of the old single-file version, kept byte for byte as it was; never shipped or run
