@@ -223,7 +223,7 @@ Describe "Undo keeps encrypted DNS on and plain DNS fallback off" -Tag "System" 
         Assert-BastionNoSystemChange -Except $script:DnsOnlyWrites
     }
 
-    It "Undo sets DNS back to automatic, with no encrypted DNS added, when DNS was automatic before" {
+    It "Undo sets DNS back to automatic, with no encrypted DNS added, when the record has no DNS servers for the adapter" {
         Mock Clear-BastionInterfaceDohEntries { }
         $r = Restore-BastionDnsFromSnapshot -Snapshot (New-TestSnapshot -Servers @()) -PassThru
 

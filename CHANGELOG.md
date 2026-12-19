@@ -21,7 +21,8 @@ and date here when it is published.
   unencrypted, unless you had set encrypted DNS with fallback on yourself before Apply; then
   your own setting comes back. We do this because encrypted DNS stops other people on the
   network from reading or changing the names your PC looks up. Undo does not add encrypted DNS
-  when your DNS was automatic (from your router) or used a server Bastion does not know.
+  for a DNS server Bastion does not know (for example your router's own address, which most
+  home networks hand out), or when Bastion recorded no DNS servers for that connection.
   Windows 10 does not use encrypted DNS for your network connections, so this does not affect
   it.
 - **If websites stop loading after Undo** on Windows 11, on a workplace, school, hotel or other

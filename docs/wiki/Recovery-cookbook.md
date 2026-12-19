@@ -39,7 +39,7 @@ Main menu **9 Recovery / fix** opens a set of **modular hubs**. When you know wh
 
 ## If websites stop loading after Undo
 
-**What Undo does with encrypted DNS (Windows 11).** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off, unless you had set encrypted DNS with fallback on yourself before Apply; then your own setting comes back. Undo does not add encrypted DNS when your DNS was automatic (from your router) or used a server Bastion does not know.
+**What Undo does with encrypted DNS (Windows 11).** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off, unless you had set encrypted DNS with fallback on yourself before Apply; then your own setting comes back. Undo does not add encrypted DNS for a DNS server Bastion does not know (for example your router's own address, which most home networks hand out), or when Bastion recorded no DNS servers for that connection.
 
 **Why we keep it on.** Every time you open a website, your PC first looks up the site's name. Encrypted DNS stops other people on the same network from reading those lookups or changing the answers to send you to a fake site. With fallback off, Windows never quietly sends them unencrypted instead.
 
