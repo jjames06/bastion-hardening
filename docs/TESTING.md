@@ -97,7 +97,7 @@ When you add a test for a bug class the list does not have, add a patch for it t
 - `release-safety`: MANIFEST, smoke load and the real packer (unchanged).
 - `pester`: all tests on `windows-latest`, once with `shell: powershell` (5.1) and once with `shell: pwsh` (7). NUnit XML results are uploaded as the `pester-results-powershell` and `pester-results-pwsh` artifacts.
 - `mutation`: the known bad patches, on `windows-latest` with `pwsh` (7) and `powershell` (5.1), System tests included. Fails when a patch survives or no longer applies; the result table is in the job summary.
-- `dash-check`: `tools/check_dashes.py` on `ubuntu-latest` with the runner's Python 3. Fails on any em or en dash in a tracked text file, naming the file and line. `.dash-allowlist` lists the files it skips and why (today only the archived v15.8.4 monolith). Run it yourself with `python -I tools/check_dashes.py` from the repository root.
+- `dash-check`: `tools/check_dashes.py` on `ubuntu-latest` with the runner's Python 3. Fails on any em or en dash in a tracked text file, naming the file and line. No file is skipped today. If one ever must keep a dash (for example third-party text copied word for word), list it in a `.dash-allowlist` file at the repository root with the reason after `#`. Run it yourself with `python -I tools/check_dashes.py` from the repository root.
 - `lint`: PSScriptAnalyzer 1.25.0 with `tools/PSScriptAnalyzerSettings.psd1`. Fails on any Error. Warnings are printed as a baseline by rule.
 
 ## Adding a test
