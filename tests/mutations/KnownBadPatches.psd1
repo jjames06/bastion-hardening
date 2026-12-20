@@ -328,6 +328,24 @@
             NeedsSystem = $true
         }
         @{
+            Id = "dns-legacy-record-pinned"
+            What = "16.0.3 review: Undo of a 16.0.2 DNS record pins the network's own servers again (and turns on encrypted DNS with no fallback for 8.8.8.8)"
+            File = "src/Bastion.Dns.ps1"
+            Find = '    if ($hasSource) { return $false }'
+            Replace = '    return $false'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "dns-ipv6-hand-set-reset"
+            What = "16.0.3 review: a connection with IPv6 DNS servers set by hand is recorded as automatic, so Undo resets and removes them"
+            File = "src/Bastion.Dns.ps1"
+            Find = '            if ($manual6) { return @{ Source = "Unknown"; Servers = @(); DhcpServers = @($dhcp); ManualIpv6 = $true } }'
+            Replace = '            if ($false) { }'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
             Id = "dns-automatic-owner-doh-lost"
             What = "16.0.3 S45: Undo to automatic DNS drops the owner's own encrypted DNS setting for that connection"
             File = "src/Bastion.Dns.ps1"
