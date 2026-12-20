@@ -441,6 +441,9 @@ BeforeAll {
             [PSCustomObject]@{ PSPath = (Get-FakeRegCallPath $PesterBoundParameters) }
         } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
         # 16.0.3 (P10): the CVE revert reads a key it created and removes it when empty (never recursive).
+        # Pester 6 does not fall through to the real command, so other Get-Item calls (the data folder
+        # checks) need the read-only passthrough first.
+        Add-BastionPassthroughMock -CommandName Get-Item
         Mock Get-Item {
             $k = ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters)
             if (-not (Test-FakeRegKeyExists $k)) { throw "Cannot find path '$k' because it does not exist." }
