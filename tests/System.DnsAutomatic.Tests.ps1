@@ -66,6 +66,12 @@ Describe "DNS snapshot and Undo on a connection with automatic DNS" -Tag "System
             if (-not $script:KeyReadable) { throw "Cannot find path because it does not exist." }
             [PSCustomObject]@{ NameServer = $script:NameServer; DhcpNameServer = $script:DhcpNameServer; EnableDHCP = 1 }
         } -ParameterFilter { ([string]$LiteralPath + [string]$Path) -like "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*" }
+        # IPv6 servers set by hand live in Tcpip6\Parameters\Interfaces\<guid>\NameServer. $null: no key.
+        $script:NameServer6 = $null
+        Mock Get-ItemProperty {
+            if ($null -eq $script:NameServer6) { Write-Error -Message "Cannot find path because it does not exist." -Category ObjectNotFound -ErrorAction Stop }
+            [PSCustomObject]@{ NameServer = $script:NameServer6 }
+        } -ParameterFilter { ([string]$LiteralPath + [string]$Path) -like "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\*" }
 
         Mock Set-DnsClientServerAddress { [void]$script:DnsSet.Add(@{ Servers = @($ServerAddresses); Reset = [bool]$ResetServerAddresses }) }
         Mock Clear-DnsClientCache { }
@@ -160,5 +166,64 @@ Describe "DNS snapshot and Undo on a connection with automatic DNS" -Tag "System
         @($script:DohAdd | Where-Object { $_.Server -eq "8.8.8.8" }).Count | Should -Be 1 -Because "the owner had turned encrypted DNS on for this connection; Undo must not take that away"
         @($script:RegWrites | Where-Object { $_.Name -eq "DohFlags" -and $_.Path -like "*\Doh\8.8.8.8" }).Count | Should -Be 1
         Assert-BastionNoSystemChange -Except $script:DohWrites
+    }
+
+    It "16.0.3 review: IPv6 DNS servers set by hand keep the 16.0.2 behaviour, so Undo does not reset them" {
+        # Resetting a connection to automatic DNS resets IPv4 and IPv6 together.
+        $script:Reported = @("192.168.1.1")
+        $script:DhcpNameServer = "192.168.1.1"
+        $script:NameServer6 = "2620:fe::fe"
+        $snap = Get-BastionDnsSnapshot | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+        @($snap.Adapters)[0].ServerSource | Should -Be "Unknown"
+
+        $r = Restore-BastionDnsFromSnapshot -Snapshot $snap -PassThru
+
+        [int]$r.Restored | Should -Be 1
+        @($script:DnsSet)[0].Reset | Should -BeFalse -Because "a reset would remove the owner's own IPv6 DNS servers"
+        @(@($script:DnsSet)[0].Servers) | Should -Be @("192.168.1.1")
+    }
+
+    Context "a DNS record saved by Bastion 16.0.2 or earlier (no ServerSource)" {
+        BeforeEach {
+            # After that Apply the connection has Bastion's servers set by hand; the network still
+            # hands out its own server.
+            $script:NameServer = "9.9.9.9,149.112.112.112"
+            $script:Reported = @("9.9.9.9", "149.112.112.112")
+            $script:Legacy = {
+                param([string[]]$Servers)
+                $doh = @($Servers | ForEach-Object { $t = Get-BastionDnsKnownDohTemplate -Server $_; if ($t) { [ordered]@{ Server = $_; DohTemplate = $t; DohFlags = 17; Inferred = $true } } })
+                [ordered]@{ CapturedAt = "2026-12-01T10:15:00.0000000-05:00"; Version = 2; Adapters = @([ordered]@{
+                            Name = "Ethernet"; InterfaceIndex = 7; InterfaceGuid = $script:Guid; Servers = @($Servers); WasEmpty = $false; DohEntries = @($doh) }) } |
+                    ConvertTo-Json -Depth 8 | ConvertFrom-Json
+            }
+        }
+
+        It "Undo puts automatic DNS back when the recorded servers are the ones the network hands out (8.8.8.8)" {
+            $script:DhcpNameServer = "8.8.8.8"
+            $r = Restore-BastionDnsFromSnapshot -Snapshot (& $script:Legacy @("8.8.8.8")) -PassThru
+
+            [int]$r.Restored | Should -Be 1
+            @($script:DnsSet)[0].Reset | Should -BeTrue -Because "8.8.8.8 is what the network hands out, so the connection was on automatic DNS"
+            @($script:DohAdd).Count | Should -Be 0 -Because "no encrypted DNS with no fallback for a server the owner never chose"
+            Assert-BastionNoSystemChange -Except $script:DnsOnlyWrites
+        }
+
+        It "Undo still puts back servers the owner set by hand (they differ from the network's)" {
+            $script:DhcpNameServer = "192.168.1.1"
+            $r = Restore-BastionDnsFromSnapshot -Snapshot (& $script:Legacy @("1.1.1.1", "1.0.0.1")) -PassThru
+
+            [int]$r.Restored | Should -Be 1
+            @($script:DnsSet)[0].Reset | Should -BeFalse
+            @(@($script:DnsSet)[0].Servers) | Should -Be @("1.1.1.1", "1.0.0.1")
+        }
+
+        It "Undo keeps the 16.0.2 behaviour when IPv6 DNS servers were set by hand" {
+            $script:DhcpNameServer = "8.8.8.8"
+            $script:NameServer6 = "2620:fe::fe"
+            $r = Restore-BastionDnsFromSnapshot -Snapshot (& $script:Legacy @("8.8.8.8")) -PassThru
+
+            [int]$r.Restored | Should -Be 1
+            @($script:DnsSet)[0].Reset | Should -BeFalse -Because "a reset would remove the owner's own IPv6 DNS servers"
+        }
     }
 }

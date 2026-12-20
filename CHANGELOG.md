@@ -26,6 +26,11 @@ Updating is recommended, especially if you use Undo after a DNS Apply.
   an automatic connection back to automatic. If you had turned encrypted DNS on for that
   connection yourself, that setting comes back too. We confirmed the old behaviour, and the
   fix, on Windows 11.
+  This also works when the undo record was saved by an older version: if the servers it lists
+  are exactly the ones your network hands out now, Undo sets the connection back to automatic.
+  If you set IPv6 DNS servers yourself on that connection, Undo keeps the older behaviour (it
+  puts back the IPv4 servers only), because setting a connection to automatic would also remove
+  your IPv6 servers.
   **If you already ran Undo with an older version** and DNS on a connection now shows servers
   you did not type in, set it back to automatic: in Bastion choose Recovery (main menu **9**) >
   **3** Network > **3** (DNS to automatic), or in Windows Settings set **DNS server
@@ -36,12 +41,16 @@ Updating is recommended, especially if you use Undo after a DNS Apply.
   empty key changes nothing in Windows, but it should not stay behind. Bastion now removes such
   a key only when Bastion's own fix created it and it is empty again. A key that was there
   before, or that now holds anything else, is kept. Keys above it in the registry are kept.
-- **The Recovery LAN screen works on Windows in other languages.** Turning Network Discovery,
-  mDNS or File and Printer Sharing on or off in Recovery (main menu **9** > **3** Network)
-  used to stop with "no firewall group named ..." on Windows that is not in English, because
-  Windows names these groups in its own language. Bastion now also finds them by Windows' own
-  group id, which is the same in every language. It still turns on only the rules Windows
-  itself turns on by default.
+- **The LAN firewall groups are found on Windows in other languages.** Turning Network
+  Discovery, mDNS or File and Printer Sharing on or off in Recovery (main menu **9** > **3**
+  Network) used to stop with "no firewall group named ..." on Windows that is not in English,
+  because Windows names these groups in its own language. For the same reason, Apply's firewall
+  section did not lock these groups there, and Undo and the security audit did not see them.
+  Bastion now also finds them by Windows' own group id, which is the same in every language, in
+  Dry Run, Apply, Undo, the audit and Recovery alike. Recovery still turns on only the rules
+  Windows itself turns on by default. The remote access groups (Remote Desktop, Remote
+  Assistance, Windows Remote Management) are still looked up by their English name only; see
+  "Good to know".
 - **A plainer stop message for the data folder.** When Windows will not let Bastion set its
   data folder aside at startup, the message no longer shows Windows' own technical error text.
   It says in plain words what happened and that nothing was changed.
@@ -66,6 +75,11 @@ Updating is recommended, especially if you use Undo after a DNS Apply.
   again, even though Windows' own list keeps fallback off), set DNS over HTTPS to **Off**, or set DNS back to automatic in Recovery (main
   menu 9 > 3 Network > 3). The steps are in the Recovery cookbook
   (`docs/wiki/Recovery-cookbook.md`), under "If websites stop loading after Undo".
+- **Windows in other languages: remote access groups.** On Windows that is not in English,
+  Recovery's remote access screen can show the Remote Desktop, Remote Assistance and Windows
+  Remote Management firewall groups as not present, and cannot lock them from there. We have not
+  yet checked their group ids on a real Windows, so 16.0.3 does not change this. To check them,
+  open Windows Security > Firewall & network protection > Allow an app through firewall.
 - **What Bastion trusts.** Recovery's LAN screen turns on only the firewall rules Windows' own
   list of default rules turns on. If an administrator changed that list, Bastion trusts the
   changed list: an administrator already controls the whole PC. This is now written down in
@@ -75,7 +89,9 @@ Updating is recommended, especially if you use Undo after a DNS Apply.
 - New checks lock each fix above: automatic DNS is recorded and restored as automatic (and the
   owner's own encrypted DNS setting comes back), an empty key Bastion's CVE fix created is
   removed and every other key is kept, LAN groups are found by group id on Windows in another
-  language, and the data folder message has no Windows error text. New known bad patches prove
+  language (and Dry Run, Apply, Undo and the audit all look them up the same way), a record from
+  an older version that lists the network's own servers is restored as automatic, IPv6 servers
+  you set yourself are never reset, and the data folder message has no Windows error text. New known bad patches prove
   these checks fail if that changes.
 - The check that CVE fixes change the registry only through Bastion's recorded helpers now also
   finds changes made with reg.exe or with .NET registry calls.

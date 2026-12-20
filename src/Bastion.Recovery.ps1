@@ -682,7 +682,8 @@ function Invoke-UndoHardening {
             # the group stays recorded. "No rules found" is not a read failure; it is handled below.
             $inbound = @()
             try {
-                $inbound = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction Stop | Where-Object { $_.Direction -eq "Inbound" })
+                # 16.0.3: by name, then by group id, so Undo finds what Apply locked on Windows in another language.
+                $inbound = @(Get-BastionFirewallGroupRule -DisplayGroup $g | Where-Object { $_.Direction -eq "Inbound" })
             } catch {
                 $notFound = $false
                 try { $notFound = ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") } catch {}

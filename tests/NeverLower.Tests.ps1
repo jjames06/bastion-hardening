@@ -297,6 +297,22 @@ Describe "Recovery LAN groups turn on only Windows' default rules (review 5, nev
         ($script:Shown -join "`n") | Should -Match "no firewall group named 'Network Discovery'"
     }
 
+    It "16.0.3: Dry Run, the audit, Apply and Undo all find firewall groups the same way (by name, then by group id), so they agree on Windows in another language" {
+        # Only Get-BastionFirewallGroupRule may look a group up by its English DisplayGroup name.
+        $hits = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in (Get-BastionSourceModulePaths)) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$null)
+            foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq "Get-NetFirewallRule" }, $true)) {
+                if (@($c.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq "DisplayGroup" }).Count -eq 0) { continue }
+                $fn = $c.Parent
+                while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                $name = if ($fn) { $fn.Name } else { "(top level)" }
+                if ($name -ne "Get-BastionFirewallGroupRule") { [void]$hits.Add(("{0} in {1}, line {2}" -f $name, (Split-Path $p -Leaf), $c.Extent.StartLineNumber)) }
+            }
+        }
+        @($hits) | Should -BeNullOrEmpty -Because "a lookup by the English name alone finds nothing on Windows in another language"
+    }
+
     It "LAN menu option 4 (enable all three, after YES) turns on only Windows' default rules in each group" {
         $script:LanAnswers = [System.Collections.Generic.Queue[string]]::new(); foreach ($a in @("4", "0")) { $script:LanAnswers.Enqueue($a) }
         Mock Read-MenuChoice { $script:LanAnswers.Dequeue() }

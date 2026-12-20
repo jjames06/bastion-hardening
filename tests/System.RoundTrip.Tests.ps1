@@ -282,11 +282,13 @@ BeforeAll {
             Should -Invoke $c -Times 0 -Exactly -Scope It -ParameterFilter { -not (Test-FakeRegCall $PesterBoundParameters) } -Because "$c may only change the registry values this table follows"
         }
         Should -Invoke New-Item -Times 0 -Exactly -Scope It -ParameterFilter { -not (Test-FakeRegCall $PesterBoundParameters) -and -not (Test-BastionBoundPathsInSandbox -BoundParameters $PesterBoundParameters) } -Because "New-Item outside TestDrive and the followed registry keys is a system change"
+        # 16.0.3 (P10): the CVE revert may remove an empty key it created, and only a followed key.
+        Should -Invoke Remove-Item -Times 0 -Exactly -Scope It -ParameterFilter { -not (Test-FakeRegCall $PesterBoundParameters) -and -not (Test-BastionBoundPathsInSandbox -BoundParameters $PesterBoundParameters) } -Because "Remove-Item outside TestDrive and the followed registry keys is a system change"
     }
 
     $script:RoundTripRecorders = @("Write-EventLog", "New-EventLog", "Set-Service", "Stop-Service", "Start-Service",
         "Set-NetFirewallRule", "Set-NetFirewallProfile", "Set-DnsClientServerAddress", "Clear-DnsClientCache",
-        "New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "New-Item", "Disable-ScheduledTask",
+        "New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "New-Item", "Remove-Item", "Disable-ScheduledTask",
         "Disable-WindowsOptionalFeature")
 
     # ---------------------------------------------------------------- load Bastion and the net

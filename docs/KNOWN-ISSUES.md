@@ -197,6 +197,7 @@ Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR" -Name
 - Windows **Home** often cannot host full RDP the way Pro/Enterprise can.  
 - Hosting shares may need both **firewall OPEN** and **LanmanServer** enabled.  
 - DNS snapshot restore is best-effort if adapters were renamed or removed after Apply; decrypt requires the same elevating Windows user.  
+- Windows in another language (16.0.3): **File and Printer Sharing**, **Network Discovery** and **mDNS** are also found by Windows' own group id, so Dry Run, Apply, Undo, the audit and Recovery work on them. **Remote Desktop**, **Remote Assistance** and **Windows Remote Management** are still found by their English name only, so on such a Windows Bastion may show them as not present and cannot lock them. Check them in Windows Security > Firewall & network protection > Allow an app through firewall. Their group ids are not yet confirmed on a real Windows.  
 - System Restore remains the strongest full rollback.
 
 ### Related

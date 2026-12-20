@@ -134,25 +134,84 @@ function Get-BastionAdapterDnsAssignment {
         Registry read only.
 
       Return:
-        @{ Source = "Manual" | "Automatic" | "Unknown"; Servers = [string[]] hand-set servers }.
+        @{ Source = "Manual" | "Automatic" | "Unknown"; Servers = [string[]] hand-set servers;
+           DhcpServers = [string[]] servers the network hands out; ManualIpv6 = [bool] }.
         Unknown (the adapter's settings cannot be read) means the caller keeps what Windows reports.
+        IPv6 servers set by hand (Tcpip6\...\NameServer) also give Unknown when IPv4 is automatic:
+        resetting a connection to automatic DNS resets IPv4 and IPv6 together, so Undo must keep
+        the 16.0.2 behaviour (put back the IPv4 servers only) and leave the owner's IPv6 servers.
     #>
     param([string]$InterfaceGuid)
+    $unknown = @{ Source = "Unknown"; Servers = @(); DhcpServers = @(); ManualIpv6 = $false }
     $guid = Format-BastionInterfaceGuid -Raw $InterfaceGuid
-    if (-not $guid) { return @{ Source = "Unknown"; Servers = @() } }
+    if (-not $guid) { return $unknown }
     try {
         $p = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$guid" -ErrorAction Stop
-        if ($null -eq $p) { return @{ Source = "Unknown"; Servers = @() } }
+        if ($null -eq $p) { return $unknown }
         $raw = ""
         try { $raw = [string]$p.NameServer } catch { $raw = "" }
         $list = @($raw -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { $_.Trim() })
-        if ($list.Count -eq 0) { return @{ Source = "Automatic"; Servers = @() } }
+        $rawDhcp = ""
+        try { $rawDhcp = [string]$p.DhcpNameServer } catch { $rawDhcp = "" }
+        $dhcp = @($rawDhcp -split '[,\s]+' | Where-Object { $_ -and (Test-BastionIpAddressText -Text $_.Trim()) } | ForEach-Object { $_.Trim() })
+        # IPv6 servers set by hand. No Tcpip6 key for this connection means none; any other read
+        # failure means Bastion cannot tell, so it keeps the 16.0.2 behaviour.
+        $manual6 = $false
+        try {
+            $p6 = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\$guid" -ErrorAction Stop
+            $raw6 = ""
+            try { $raw6 = [string]$p6.NameServer } catch { $raw6 = "" }
+            $manual6 = (@($raw6 -split '[,\s]+' | Where-Object { $_ }).Count -gt 0)
+        } catch {
+            $nf = ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") -or ($_.Exception -is [System.Management.Automation.ItemNotFoundException])
+            if (-not $nf) { $manual6 = $true }
+        }
+        if ($list.Count -eq 0) {
+            if ($manual6) { return @{ Source = "Unknown"; Servers = @(); DhcpServers = @($dhcp); ManualIpv6 = $true } }
+            return @{ Source = "Automatic"; Servers = @(); DhcpServers = @($dhcp); ManualIpv6 = $false }
+        }
         $bad = @($list | Where-Object { -not (Test-BastionIpAddressText -Text $_) })
-        if ($bad.Count -gt 0) { return @{ Source = "Unknown"; Servers = @() } }
-        return @{ Source = "Manual"; Servers = @($list) }
+        if ($bad.Count -gt 0) { return @{ Source = "Unknown"; Servers = @(); DhcpServers = @($dhcp); ManualIpv6 = $manual6 } }
+        return @{ Source = "Manual"; Servers = @($list); DhcpServers = @($dhcp); ManualIpv6 = $manual6 }
     } catch {
-        return @{ Source = "Unknown"; Servers = @() }
+        return $unknown
     }
+}
+
+function Test-BastionLegacyDnsRowIsAutomatic {
+    <#
+      Purpose:
+        A DNS record saved by Bastion 16.0.2 or earlier has no ServerSource: it lists whatever
+        Windows reported, so a connection on automatic DNS was saved with the network's servers
+        (small item S45). When the recorded servers are exactly the ones the network hands out
+        now (DhcpNameServer) and no IPv6 server is set by hand, the connection was on automatic
+        DNS, and Undo puts it back to automatic instead of pinning those servers (16.0.3 review).
+
+      Side effects:
+        Registry read only (Get-BastionAdapterDnsAssignment).
+
+      Return:
+        [bool]. False when the row has a ServerSource, when Bastion cannot tell, or when the
+        servers differ (the owner set them by hand; the 16.0.2 restore stays).
+    #>
+    param($Row, [string]$InterfaceGuid, [string[]]$Servers)
+    $hasSource = $false
+    try {
+        if ($Row -is [System.Collections.IDictionary]) { $hasSource = $Row.Contains("ServerSource") }
+        else { $hasSource = ($null -ne $Row.PSObject.Properties["ServerSource"]) }
+    } catch { $hasSource = $true }
+    if ($hasSource) { return $false }
+    $want = @($Servers | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() })
+    if ($want.Count -eq 0) { return $false }
+    $live = Get-BastionAdapterDnsAssignment -InterfaceGuid $InterfaceGuid
+    if ($live.ManualIpv6) { return $false }
+    $dhcp = @($live.DhcpServers)
+    if ($dhcp.Count -eq 0) { return $false }
+    $a = @($want | Sort-Object -Unique)
+    $b = @($dhcp | Sort-Object -Unique)
+    if ($a.Count -ne $b.Count) { return $false }
+    for ($i = 0; $i -lt $a.Count; $i++) { if ($a[$i] -ne $b[$i]) { return $false } }
+    return $true
 }
 
 function Format-BastionInterfaceGuid {
@@ -544,6 +603,12 @@ function Restore-BastionDnsFromSnapshot {
             } catch { $dohEntries = @() }
             $matchGuid = ""
             try { $matchGuid = [string]$match.InterfaceGuid } catch { $matchGuid = $guid }
+            # 16.0.3 review: a 16.0.2 record of a connection on automatic DNS lists the network's
+            # servers; put it back to automatic instead of pinning them (Inferred DoH is not re-added).
+            if (-not $wasEmpty -and $servers.Count -gt 0 -and (Test-BastionLegacyDnsRowIsAutomatic -Row $row -InterfaceGuid $matchGuid -Servers $servers)) {
+                Write-Log ("Restore-BastionDnsFromSnapshot: {0} record from before 16.0.3 lists the network's own servers ({1}); restoring automatic DNS" -f $match.Name, ($servers -join ",")) -NoConsole
+                $wasEmpty = $true
+            }
             if ($wasEmpty -or $servers.Count -eq 0) {
                 Set-DnsClientServerAddress -InterfaceIndex $match.ifIndex -ResetServerAddresses -ErrorAction Stop
                 Clear-BastionInterfaceDohEntries -InterfaceGuid $matchGuid
