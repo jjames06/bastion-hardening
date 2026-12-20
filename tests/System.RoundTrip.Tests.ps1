@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.RoundTrip.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). Round-trip table: for every setting Bastion changes and each
 #       starting state in tests/Bastion.RoundTripData.ps1, the real Apply then the real Undo (or the
 #       real CVE fixes then the CVE revert) must give back the state from before, except where the
@@ -440,6 +440,20 @@ BeforeAll {
             Add-FakeRegKey (ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters))
             [PSCustomObject]@{ PSPath = (Get-FakeRegCallPath $PesterBoundParameters) }
         } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
+        # 16.0.3 (P10): the CVE revert reads a key it created and removes it when empty (never recursive).
+        Mock Get-Item {
+            $k = ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters)
+            if (-not (Test-FakeRegKeyExists $k)) { throw "Cannot find path '$k' because it does not exist." }
+            $vals = @($script:FakeReg.Keys | Where-Object { ($_ -split '\|', 2)[0] -eq $k }).Count
+            $subs = @($script:FakeRegKeys | Where-Object { $_.StartsWith($k + '\') -and ($_.Substring($k.Length + 1) -notmatch '\\') }).Count
+            [PSCustomObject]@{ ValueCount = $vals; SubKeyCount = $subs }
+        } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
+        Mock Remove-Item {
+            $k = ConvertTo-FakeRegKey (Get-FakeRegCallPath $PesterBoundParameters)
+            if ($Recurse) { Add-FakeProblem "a registry key was removed with -Recurse: $k" }
+            if (@($script:FakeReg.Keys | Where-Object { ($_ -split '\|', 2)[0] -eq $k }).Count -gt 0) { Add-FakeProblem "a registry key with values was removed: $k" }
+            [void]$script:FakeRegKeys.Remove($k)
+        } -ParameterFilter { Test-FakeRegCall $PesterBoundParameters }
         Mock New-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
         Mock Set-ItemProperty { Assert-FakeRegValueTracked $PesterBoundParameters "wrote"; Set-FakeRegValueFromMock $PesterBoundParameters $Value } -ParameterFilter { Test-FakeRegPath $PesterBoundParameters }
         Mock Remove-ItemProperty {
@@ -674,23 +688,27 @@ Describe "The round-trip table covers every setting Bastion changes" {
         # (the values the rows follow), and Set-BastionRegDword may only be called by Invoke-BastionCveRegFix.
         # The one other change, the Follina ms-msdt removal, is listed as not covered.
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:BastionSrcDir "Bastion.Cve.ps1"), [ref]$null, [ref]$null)
-        $writers = @("New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "New-Item", "Set-Item", "Remove-Item", "Rename-ItemProperty", "Copy-ItemProperty", "Clear-ItemProperty")
-        $allowed = @("Set-BastionRegDword", "Restore-BastionRegDword")
-        $found = [System.Collections.Generic.List[string]]::new()
-        foreach ($c in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))) {
-            $name = $c.GetCommandName()
-            $fn = $c.Parent
-            while ($fn -and -not ($fn -is [System.Management.Automation.Language.FunctionDefinitionAst])) { $fn = $fn.Parent }
-            $fname = if ($fn) { $fn.Name } else { "(top level)" }
-            if ($name -eq "Set-BastionRegDword" -and $fname -ne "Invoke-BastionCveRegFix") { [void]$found.Add("line $($c.Extent.StartLineNumber): Set-BastionRegDword called from $fname") }
-            if ($writers -notcontains $name -or $allowed -contains $fname) { continue }
-            $text = $c.Extent.Text
-            # Known and accounted for: the Follina key removal (not covered) and temporary files in the data folder.
-            if ($fname -eq "Invoke-BastionCveRemediate" -and $text -match '-LiteralPath \$key -Recurse') { continue }
-            if ($fname -eq "Invoke-BastionCveRevertItem" -and $text -match '-LiteralPath \$copy ') { continue }
-            [void]$found.Add("line $($c.Extent.StartLineNumber): $name in $fname")
-        }
-        @($found) | Should -BeNullOrEmpty -Because "a CVE fix that changes Windows another way needs round-trip rows or a not-covered reason"
+        @(Find-BastionCveUnrecordedRegistryWrite -Ast $ast) | Should -BeNullOrEmpty -Because "a CVE fix that changes Windows another way needs round-trip rows or a not-covered reason"
+    }
+
+    It "16.0.3: the source check also finds registry writes through reg.exe and .NET (<What>)" -ForEach @(
+        @{ What = "reg.exe add"; Code = 'function Invoke-X { & reg.exe add "HKLM\SOFTWARE\X" /v Y /t REG_DWORD /d 1 /f }' }
+        @{ What = "reg delete"; Code = 'function Invoke-X { reg delete "HKLM\SOFTWARE\X" /f }' }
+        @{ What = "reg.exe import through Start-Process"; Code = 'function Invoke-X { Start-Process -FilePath "reg.exe" -ArgumentList @("import", $f) -Wait }' }
+        @{ What = "Registry SetValue (static)"; Code = 'function Invoke-X { [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\SOFTWARE\X", "Y", 1) }' }
+        @{ What = "RegistryKey SetValue"; Code = 'function Invoke-X { $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\X", $true); $k.SetValue("Y", 1) }' }
+        @{ What = "RegistryKey DeleteValue"; Code = 'function Invoke-X { $k.DeleteValue("Y") }' }
+        @{ What = "RegistryKey CreateSubKey"; Code = 'function Invoke-X { $k.CreateSubKey("Z") | Out-Null }' }
+        @{ What = "RegistryKey DeleteSubKeyTree"; Code = 'function Invoke-X { $k.DeleteSubKeyTree("Z") }' }
+    ) {
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$null, [ref]$null)
+        @(Find-BastionCveUnrecordedRegistryWrite -Ast $ast).Count | Should -BeGreaterThan 0 -Because "$What changes the registry outside the recorded helpers"
+    }
+
+    It "16.0.3: the source check does not flag reading the registry (reg.exe export, Get-ItemProperty, OpenSubKey read only)" {
+        $code = 'function Invoke-X { & reg.exe export "HKCR\ms-msdt" $bak /y; Get-ItemProperty -LiteralPath $p; $k = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SOFTWARE\X"); $k.GetValue("Y") }'
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$null, [ref]$null)
+        @(Find-BastionCveUnrecordedRegistryWrite -Ast $ast) | Should -BeNullOrEmpty
     }
 
     It "every row names its setting in plain words and says why" {

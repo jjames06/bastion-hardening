@@ -1,5 +1,5 @@
 # CODEMAP FILE: tests/mutations/KnownBadPatches.psd1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Data only. Deliberate bugs ("known bad patches") for tools/Invoke-BastionMutationCheck.ps1.
 #       Each one is applied alone to a throwaway copy of the repository, and the Pester suite must
 #       then fail. Find must match the file exactly once; Tests lists the test files expected to
@@ -317,6 +317,67 @@
             Find = '    if ($null -eq $first) {'
             Replace = '    if ($false) {'
             Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "dns-automatic-pinned-as-hand-set"
+            What = "16.0.3 S45: the DNS snapshot records the network's servers for automatic DNS again, so Undo pins them as if set by hand"
+            File = "src/Bastion.Dns.ps1"
+            Find = '            if ($assign.Source -eq "Automatic") { $servers = @() }'
+            Replace = '            if ($false) { $servers = @() }'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "dns-automatic-owner-doh-lost"
+            What = "16.0.3 S45: Undo to automatic DNS drops the owner's own encrypted DNS setting for that connection"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($srv -and $tpl -and (Set-BastionInterfaceDohEntry'
+            Replace = 'if ($false -and $srv -and $tpl -and (Set-BastionInterfaceDohEntry'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-keeps-created-key"
+            What = "16.0.3 P10: the CVE revert leaves the empty key its own fix created"
+            File = "src/Bastion.Cve.ps1"
+            Find = '    foreach ($kp in $created) { [void](Remove-BastionEmptyCveKey -Path $kp) }'
+            Replace = '    foreach ($kp in $created) { }'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-removes-non-empty-key"
+            What = "16.0.3 P10: the CVE revert removes a key it created even when something else was added to it"
+            File = "src/Bastion.Cve.ps1"
+            Find = '        if ([int]$k.ValueCount -ne 0 -or [int]$k.SubKeyCount -ne 0) { return $false }'
+            Replace = '        if ($false) { return $false }'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-removes-key-that-was-there"
+            What = "16.0.3 P10: the CVE fix records every key as created by Bastion, so the revert removes a key that was there before"
+            File = "src/Bastion.Cve.ps1"
+            Find = '    $keyCreated = -not (Test-Path -LiteralPath $Path)'
+            Replace = '    $keyCreated = $true'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "lan-group-english-name-only"
+            What = "16.0.3: the Recovery LAN screen looks firewall groups up by English name only, so it fails on Windows in another language"
+            File = "src/Bastion.Recovery.ps1"
+            Find = '        return @(Get-NetFirewallRule -Group $id -ErrorAction Stop)'
+            Replace = '        throw'
+            Tests = @("NeverLower.Tests.ps1")
+        }
+        @{
+            Id = "move-aside-shows-windows-error-text"
+            What = "16.0.3: the data folder move-aside stop message shows Windows' own error text again"
+            File = "src/Bastion.Config.ps1"
+            Find = 'Message = ($moveFailText -f $p, $check.Reason) }'
+            Replace = 'Message = (($moveFailText -f $p, $check.Reason) + " (" + $_.Exception.Message + ")") }'
+            Tests = @("Config.Tests.ps1")
         }
     )
 }

@@ -272,3 +272,10 @@ Bastion **does not assume** a named ISP modem, mesh kit, or LAN IP. Apply never 
 
 **Home gateway probe (Recovery 9 → 3 → 6):** HTTP GET of **the live IPv4 default gateway on the computer running Bastion**. Vendor JSON is offered only if that admin speaks a known JSON gateway protocol. Any other CPE: identify only. Password is never saved. Most homes will not match. See [LAN hygiene](wiki/LAN-hygiene.md).
 
+## What Bastion trusts on your PC (Windows' own default firewall rules)
+
+When you turn LAN sharing back on in Recovery (main menu 9 > 3 Network), Bastion turns on only the rules Windows itself turns on by default. It reads that list from Windows' own copy of its default firewall rules (`HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Defaults\FirewallPolicy\FirewallRules`). Only administrators and Windows can change that list.
+
+If an administrator, or a program running as administrator, has changed that list, Bastion trusts the changed list and turns on what it says. We do not try to detect this: an administrator already controls the whole PC and could change any firewall rule directly, so a changed list is outside what Bastion can protect against. If you think someone changed it, turn the rules on in Windows Settings instead (Network and internet > Advanced network settings > Advanced sharing settings), and check the PC for programs you did not install.
+
+Since 16.0.3 the LAN screen also finds these firewall groups on Windows in another language, by Windows' own group id instead of the English name.

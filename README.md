@@ -2,7 +2,7 @@
 
 **Selective - State-aware - Safety-first Windows hardening for a personal workstation**
 
-Version **16.0.2** ([changelog](CHANGELOG.md))
+Version **16.0.3** ([changelog](CHANGELOG.md))
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)](#tested-on)
@@ -203,15 +203,15 @@ Best for most people. Prefer one of these **official** sources only (not random 
 | **Official site (recommended)** | [www.operationlockedin.com/bastion/download](https://www.operationlockedin.com/bastion/download) - uses `/api/bastion/download` to resolve the same GitHub Latest zip |
 | **GitHub Releases** | [github.com/jjames06/bastion-hardening/releases/latest](https://github.com/jjames06/bastion-hardening/releases/latest) |
 
-Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). The current release is **v16.0.2**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+Product overview and docs on the site: [www.operationlockedin.com/bastion](https://www.operationlockedin.com/bastion). The current release is **v16.0.3**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-1. Download **`bastion-hardening-v16.0.2.zip`** from the official site or GitHub Latest.
-   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.2.zip -Algorithm SHA256` and confirm the result matches.
+1. Download **`bastion-hardening-v16.0.3.zip`** from the official site or GitHub Latest.
+   Optional check: the release has a `SHA256SUMS.txt` file. In PowerShell, run `Get-FileHash .\bastion-hardening-v16.0.3.zip -Algorithm SHA256` and confirm the result matches.
 2. **Always Unblock the zip before extract** (Mark-of-the-Web): right-click the zip -> **Properties** -> if you see **Unblock**, check it -> **OK**.  
    Skipping this is a common cause of *running scripts is disabled on this system* after extract.
 3. Extract the zip to a location **you** control, for example `C:\Tools\`.  
    Official release zips expand to a **single folder** such as  
-   `bastion-hardening-v16.0.2\` with all product files already together inside.  
+   `bastion-hardening-v16.0.3\` with all product files already together inside.  
    Avoid extracting into `C:\Windows` or Program Files.
 4. Open that folder and confirm these files sit together:
 
@@ -519,9 +519,9 @@ Official assets should extract to **one folder** (not loose files at the zip roo
 ```powershell
 # From the repo root (Windows PowerShell 5.1+ or pwsh)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\pack-release.ps1
-# Run elevated. Version comes from ScriptVersion in src\Bastion.Init.ps1 (currently 16.0.2).
+# Run elevated. Version comes from ScriptVersion in src\Bastion.Init.ps1 (currently 16.0.3).
 # Regenerates src\MANIFEST.sha256, verifies the staged copy, smoke-loads it,
-# then writes dist\bastion-hardening-v16.0.2.zip (forward-slash zip entries)
+# then writes dist\bastion-hardening-v16.0.3.zip (forward-slash zip entries)
 # Upload that file as the GitHub Release asset (name must match bastion-hardening-v*.zip)
 ```
 
@@ -534,7 +534,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 
 Release rules: bump `ScriptVersion`, add a `CHANGELOG.md` entry, then pack. **Never replace the zip of a version that is already published**; any change, however small, ships as a new version number with its own changelog entry.
 
-Layout inside the zip: `bastion-hardening-v16.0.2/Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `CHANGELOG.md`, `src/Bastion.*.ps1`, and `src/MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items).
+Layout inside the zip: `bastion-hardening-v16.0.3/Bastion-Hardening.bat` plus helpers (`tools-elevate-self.ps1`, `tools-run-bootstrap.ps1`), `CHANGELOG.md`, `src/Bastion.*.ps1`, and `src/MANIFEST.sha256`. Modular source is plain text; DPAPI is only for undo blobs (DNS/RDP and CVE items).
 
 ---
 

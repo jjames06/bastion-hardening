@@ -1,5 +1,5 @@
 # CODEMAP FILE: tools/PSScriptAnalyzerSettings.psd1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: PSScriptAnalyzer rules for the lint gate. Error and Warning severities, every default rule
 #       on except the ones excluded below, each with its reason.
 # Called by: .github/workflows/ci.yml job "lint" (Invoke-ScriptAnalyzer -Settings this file) and developers.

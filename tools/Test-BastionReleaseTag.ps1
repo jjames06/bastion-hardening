@@ -1,5 +1,5 @@
 # CODEMAP FILE: tools/Test-BastionReleaseTag.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Release tag guard used by .github/workflows/release.yml (16.0.2 review 4, L1). A tag is
 #       accepted only when it is exactly v<major>.<minor>.<patch> in ASCII digits and equals
 #       ScriptVersion, compared ordinally (byte for byte). No suffix (no -rc1): a suffix would

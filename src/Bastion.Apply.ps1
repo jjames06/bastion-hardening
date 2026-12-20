@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Apply.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check.
 # Called by: Menus 7/8/Quick. Pack smoke does not Apply.
 # Calls: Services, Dns, Harden, Programs, Browsers. Save-UndoData after Apply.

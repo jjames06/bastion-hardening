@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.UndoEncryptedDns.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). Locks what Undo does with encrypted DNS (DNS over HTTPS): for a DNS
 #       server Bastion knows, Undo turns DNS over HTTPS on even if it was off before, and turns
 #       falling back to plain DNS off. Runs the real DoH write path (Set-BastionInterfaceDohEntry),

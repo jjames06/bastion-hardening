@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/UndoLifecycle.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for the undo record life cycle (16.0.2 review). A finished Undo retires the
 #       record so a later Apply starts fresh (Apply, Undo, user change, Apply, Undo must not bring
 #       back settings from the first cycle); a partial Undo keeps only what it could not restore;

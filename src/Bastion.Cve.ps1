@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Cve.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Workstation CVE catalog Bastion can DETECT on this PC, and reversible remediations where they exist. Main menu C. Optional Apply section off by default.
 # Called by: Menu C, Recovery hub 7, optional Apply CveChecks.
 # Calls: Defender update health from Harden. Windows Update scan start. Registry compensating controls.
@@ -194,6 +194,31 @@ function Get-BastionCveRestorePlan {
     }
     if ($null -eq $p) { return @{ Action = "Remove"; Value = $null; Kept = $null } }
     return @{ Action = "Set"; Value = $p; Kept = $null }
+}
+
+function Remove-BastionEmptyCveKey {
+    <#
+      Purpose:
+        After a CVE revert, remove a registry key that Bastion's own CVE fix created (16.0.3, P10),
+        but only when it is empty again: no values and no subkeys. Never recursive. A key that was
+        there before the fix, or that holds anything now, stays. An empty policy key means "not
+        configured", so this only tidies up; a key Windows will not let Bastion remove stays and is
+        logged.
+      Return:
+        $true when the key was removed, else $false.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return $false }
+        $k = Get-Item -LiteralPath $Path -ErrorAction Stop
+        if ([int]$k.ValueCount -ne 0 -or [int]$k.SubKeyCount -ne 0) { return $false }
+        Remove-Item -LiteralPath $Path -Force -Confirm:$false -ErrorAction Stop
+        Write-Log ("CVE revert removed the empty key Bastion had created: {0}" -f $Path) -NoConsole
+        return $true
+    } catch {
+        Write-Log ("CVE revert left the empty key {0}: {1}" -f $Path, $_.Exception.Message) -Level Warning -NoConsole
+        return $false
+    }
 }
 
 function Restore-BastionRegDword {
@@ -575,7 +600,9 @@ function Invoke-BastionCveRegFix {
     #>
     param($UndoList, [string]$Id, [string]$Path, [string]$Name, [int]$Value)
     $prior = Get-BastionRegDword -Path $Path -Name $Name
-    $item = ConvertTo-BastionCveUndoItem -Id $Id -Kind "RegDword" -Data @{ Path = $Path; Name = $Name; Prior = $prior }
+    # 16.0.3 (P10): note whether the key is new, so the revert can remove it again once it is empty.
+    $keyCreated = -not (Test-Path -LiteralPath $Path)
+    $item = ConvertTo-BastionCveUndoItem -Id $Id -Kind "RegDword" -Data @{ Path = $Path; Name = $Name; Prior = $prior; KeyCreated = [bool]$keyCreated }
     if (-not (Save-BastionCveUndo -Batch @($item))) {
         Write-Status ("{0}: {1}\{2} was NOT changed, because Bastion could not save how to undo it (see the message above). Fix that, then run this fix again." -f $Id, $Path, $Name) "Failed"
         return $false
@@ -1584,6 +1611,18 @@ function Invoke-BastionCveRevertAll {
         elseif ([bool]$r) { $done++ }
         else { [void]$failed.Add($item) }
     }
+    # 16.0.3 (P10): keys the fixes created are removed once they are empty again. Done after every
+    # item, because two values can share one key (Point and Print). Only keys the record lists.
+    $created = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in @($u.Items)) {
+        try {
+            if ([string]$item.Kind -eq "RegDword" -and $item.Data.KeyCreated -eq $true -and -not $failed.Contains($item)) {
+                $kp = [string]$item.Data.Path
+                if ($kp -and -not $created.Contains($kp)) { [void]$created.Add($kp) }
+            }
+        } catch {}
+    }
+    foreach ($kp in $created) { [void](Remove-BastionEmptyCveKey -Path $kp) }
     # Retire the record so a later batch records fresh priors; keep only what did not revert.
     [void](Complete-BastionCveUndoRecord -RemainingItems @($failed))
     $summary = Get-BastionCveRevertSummaryText -Reverted $done -Kept $keptSecure -FailedIds @(@($failed) | ForEach-Object { [string]$_.Id })

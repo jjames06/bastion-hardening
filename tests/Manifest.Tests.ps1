@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Manifest.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for tools/Test-BastionManifest.ps1 and the bootstrap's own integrity check
 #       (Test-BastionSourceIntegrity): pass, hash mismatch, unlisted module, malformed line.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).
@@ -155,5 +155,23 @@ Describe "Bootstrap Test-BastionSourceIntegrity (same format as the tool)" {
         $r = Test-BastionSourceIntegrity -SrcDir $dir -ManifestPath (Join-Path $dir "MANIFEST.sha256")
         $r.Ok | Should -BeFalse
         $r.Message | Should -Match "no verifiable file entries"
+    }
+}
+
+Describe "Line endings are pinned for every file a copy of the source can carry (16.0.3)" {
+    BeforeAll {
+        $script:AttrLines = @([System.IO.File]::ReadAllLines((Join-Path $script:BastionRepoRoot ".gitattributes")) | ForEach-Object { ($_ -replace '\s+', ' ').Trim() })
+    }
+
+    It "keeps CRLF for <Pattern> (the MANIFEST and cmd.exe depend on it)" -ForEach @(
+        @{ Pattern = "*.ps1" }, @{ Pattern = "*.psd1" }, @{ Pattern = "*.bat" }, @{ Pattern = "*.sha256" }, @{ Pattern = "src/**" }
+    ) {
+        $script:AttrLines | Should -Contain ("{0} text eol=crlf" -f $Pattern)
+    }
+
+    It "pins <Pattern> to CRLF, so a clone, the GitHub zip and the release zip give the same bytes" -ForEach @(
+        @{ Pattern = "*.md" }, @{ Pattern = "LICENSE" }, @{ Pattern = "NOTICE" }
+    ) {
+        $script:AttrLines | Should -Contain ("{0} text eol=crlf" -f $Pattern)
     }
 }

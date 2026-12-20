@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools-elevate-self.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Relaunch the current script elevated via UAC (used if someone starts the .ps1 directly).
 # Called by: Bastion-Hardening.ps1 when not elevated.
 # Calls: Start-Process -Verb RunAs.

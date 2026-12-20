@@ -39,18 +39,18 @@ Main menu **9 Recovery / fix** opens a set of **modular hubs**. When you know wh
 
 ## If websites stop loading after Undo
 
-**What Undo does with encrypted DNS (Windows 11).** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off. If you had set encrypted DNS with fallback on yourself before Apply, that connection's setting comes back, but Windows' own list of encrypted DNS servers still has fallback off for that server. Undo does not add encrypted DNS for a DNS server Bastion does not know (for example your router's own address, which most home networks hand out), or when Bastion recorded no DNS servers for that connection.
+**What Undo does with encrypted DNS (Windows 11).** When Undo puts back DNS servers you had set yourself, and Bastion knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in Windows' own list), Undo turns **DNS over HTTPS** on for them, even if it was off before Apply. It also turns **Fallback to plaintext** off. If you had set encrypted DNS with fallback on yourself before Apply, that connection's setting comes back, but Windows' own list of encrypted DNS servers still has fallback off for that server. Undo does not add encrypted DNS for a DNS server Bastion does not know (for example your router's own address), or for a connection that got its DNS servers automatically from the network. Since 16.0.3, a connection that had automatic DNS before Apply goes back to automatic DNS on Undo, even when the network hands out a server Bastion knows (such as 8.8.8.8); if you had turned encrypted DNS on for that connection yourself, that setting comes back too.
 
 **Why we keep it on.** Every time you open a website, your PC first looks up the site's name. Encrypted DNS stops other people on the same network from reading those lookups or changing the answers to send you to a fake site. With fallback off, Windows never quietly sends them unencrypted instead.
 
 **Why websites might stop loading.** Some workplace, school, hotel and other public networks block encrypted DNS. With fallback off, your PC then cannot look up names, so websites do not open by name, even though the network is connected. You can fix this in Windows Settings.
 
-**Option 1 (recommended): allow plain DNS when encrypted DNS is blocked.** Your PC still uses encrypted DNS wherever it works.
+**Option 1 (recommended): allow plain DNS when encrypted DNS is blocked.** Your PC still uses encrypted DNS wherever it works. We tested this on Windows 11 in December 2026: with fallback allowed on the connection, websites load again on a network that blocks encrypted DNS, even though Windows' own list of encrypted DNS servers still has fallback off for that server. The setting on the connection is the one that counts.
 
 1. Select **Start** > **Settings** > **Network & internet**.
 2. Select **Wi-Fi** and then the network you are connected to, or select **Ethernet**.
-3. Next to **DNS server assignment**, select **Edit**.
-4. Under **DNS over HTTPS**, turn **Fallback to plaintext** on. If there is a second **DNS over HTTPS** setting (for the Alternate DNS), turn its **Fallback to plaintext** on too.
+3. Next to **DNS server assignment** (on some Windows versions **DNS settings**), select **Edit**.
+4. Under **DNS over HTTPS**, turn **Fallback to plaintext** on. If there is a second **DNS over HTTPS** setting (for the Alternate DNS), turn its **Fallback to plaintext** on too. On some Windows versions this is one list called **DNS encryption** instead: choose **Encrypted preferred, unencrypted allowed**.
 5. Select **Save**. If IPv6 is also on and shows the same settings, do the same there.
 
 **Option 2: turn encrypted DNS off.** Follow steps 1 to 3 above, then set each **DNS over HTTPS** setting to **Off** and select **Save**. Your lookups are then sent unencrypted on every network this setting applies to.

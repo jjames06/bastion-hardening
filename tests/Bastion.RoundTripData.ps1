@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Bastion.RoundTripData.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Data only. The fake "clean Windows 11" every round-trip test starts from, and the round-trip
 #       table: one row per setting Bastion changes and per starting state (Windows default, set to a
 #       non-default value by the owner, already off, not on this PC), with what Apply must leave and

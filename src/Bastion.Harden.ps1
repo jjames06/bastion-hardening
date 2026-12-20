@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Harden.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Section helpers: Game DVR, OneDrive, bloat Appx, Defender CFA paths, Defender update health, WoW StrictHandle exceptions, registry soft-set, RDP host status and deny.
 # Called by: Apply, Dry Run, Audit, Recovery.
 # Calls: ProgramDefs, BloatAppxList, WowInstallRoots, StrictHandleExceptionPaths.

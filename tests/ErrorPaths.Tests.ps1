@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/ErrorPaths.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for the 16.0.2 error paths: an undo file that cannot be read, an undo blob from
 #       another Windows user, a saved install location that is now refused, and a lower-case yes.
 #       Each must fail safely, change nothing it should not, and say in plain words what happened

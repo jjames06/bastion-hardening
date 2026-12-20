@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Invoke-BastionTests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: One command to run the Pester suite. Pure tests only, unless this is GitHub Actions or the
 #       operator set BASTION_TESTS_ALLOW_SYSTEM=1 (then System-tagged tests run too).
 # Called by: Developers (safe on a real PC) and .github/workflows/ci.yml (job "pester").

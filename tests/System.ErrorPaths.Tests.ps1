@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.ErrorPaths.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). Undo and CVE revert when the undo record cannot be used: a damaged
 #       file, or DPAPI blobs another Windows user wrote. Undo must change nothing it cannot back up
 #       with a record, restore what it can, and say in plain words what happened and what to do.

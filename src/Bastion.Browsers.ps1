@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Browsers.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Per-browser policy modes and optional ECH locks. Writes on confirm (NOW), not only at Apply.
 # Called by: Menu 6, Apply Browsers section, Recovery.
 # Calls: policy registry for Chrome/Edge/Firefox as catalogued.

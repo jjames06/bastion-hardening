@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Menus.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Interactive UI. Most menus save preferences only. Windows changes when Apply (8) or the documented NOW paths run (browsers, uninstall, DNS A, Recovery).
 # Called by: Load order last. Bootstrap calls the main loop after all modules exist.
 # Calls: Read-MenuChoice, Save-BastionConfig, domain modules.

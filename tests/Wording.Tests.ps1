@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Wording.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for the customer wording fixed after the 16.0.2 VM test (findings 3, 4, 5, 7,
 #       8 and 9): messages say what really happened, in plain words, and raw Windows error text
 #       goes to the log file only.

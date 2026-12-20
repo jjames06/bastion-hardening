@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/RecordTrust.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for record trust (16.0.2 review 2, BL2). A standard Windows account must not be
 #       able to plant an undo, CVE undo or config record that Bastion acts on: the data folder is
 #       never the flat C:\Temp, every record is refused when another account owns it or can change

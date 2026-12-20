@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Recovery.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Undo using Config snapshots: services, firewall, DNS/DoH, RDP, StrictHandle exceptions, CVE remediations, browser policies.
 # Called by: Recovery menus. Strongest rollback remains System Restore.
 # Calls: Unprotect-BastionBlob, domain helpers.
@@ -1147,6 +1147,33 @@ function Invoke-CopilotM365Removal {
 }
 
 # -----------------------------------------------------------------------------
+# Get-BastionFirewallGroupRule
+#   The rules of a firewall group by its English name, as Bastion's lists use it. Windows in
+#   another language shows other group names (DisplayGroup), so when Windows has no group by the
+#   English name, the LAN groups are looked up by their language-independent group id (the rule's
+#   Group property, the same on every language; read on Windows 11 build 26300, December 19, 2026).
+#   16.0.3 (PR #119 follow-up). Read only. Throws like Get-NetFirewallRule when neither finds it.
+# -----------------------------------------------------------------------------
+$script:BastionFirewallGroupIds = @{
+    "File and Printer Sharing"                = "@FirewallAPI.dll,-28502"
+    "File and Printer Sharing over SMBDirect" = "@FirewallAPI.dll,-28602"
+    "Network Discovery"                       = "@FirewallAPI.dll,-32752"
+    "mDNS"                                    = "@%SystemRoot%\system32\firewallapi.dll,-37302"
+}
+function Get-BastionFirewallGroupRule {
+    param([Parameter(Mandatory)][string]$DisplayGroup)
+    try {
+        return @(Get-NetFirewallRule -DisplayGroup $DisplayGroup -ErrorAction Stop)
+    } catch {
+        $missing = ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") -or ([string]$_.Exception.Message -match 'No MSFT_NetFirewallRule objects found')
+        $id = $null
+        foreach ($k in @($script:BastionFirewallGroupIds.Keys)) { if ([string]::Equals($k, $DisplayGroup, [StringComparison]::OrdinalIgnoreCase)) { $id = $script:BastionFirewallGroupIds[$k] } }
+        if (-not $missing -or -not $id) { throw }
+        return @(Get-NetFirewallRule -Group $id -ErrorAction Stop)
+    }
+}
+
+# -----------------------------------------------------------------------------
 # Get-BastionFirewallGroupInboundStatus
 #   Classify a Windows firewall DisplayGroup for Recovery UI:
 #     NOT PRESENT - no inbound rules in group (edition/feature missing)
@@ -1159,7 +1186,7 @@ function Get-BastionFirewallGroupInboundStatus {
     $all = @()
     $enabledAllow = @()
     try {
-        $all = @(Get-NetFirewallRule -DisplayGroup $DisplayGroup -ErrorAction SilentlyContinue |
+        $all = @(Get-BastionFirewallGroupRule -DisplayGroup $DisplayGroup |
             Where-Object { $_.Direction -eq "Inbound" })
         $enabledAllow = @($all | Where-Object {
             ($_.Enabled -eq $true -or $_.Enabled -eq "True") -and $_.Action -eq "Allow"
@@ -1200,7 +1227,7 @@ function Enable-BastionFirewallGroupInbound {
     }
     $sharingPath = "Settings > Network and internet > Advanced network settings > Advanced sharing settings"
     try {
-        $rules = @(Get-NetFirewallRule -DisplayGroup $DisplayGroup -ErrorAction Stop |
+        $rules = @(Get-BastionFirewallGroupRule -DisplayGroup $DisplayGroup |
             Where-Object { $_.Direction -eq "Inbound" })
         if ($rules.Count -eq 0) {
             Write-Status ("No inbound rules found for group: {0}" -f $DisplayGroup) "Warn"
@@ -1243,7 +1270,7 @@ function Enable-BastionFirewallGroupInbound {
     } catch {
         $missing = ([string]$_.CategoryInfo.Category -eq "ObjectNotFound") -or ([string]$_.Exception.Message -match 'No MSFT_NetFirewallRule objects found')
         if ($missing) {
-            Write-Status ("Windows on this PC has no firewall group named '{0}' (Windows in another language uses other names). Nothing was changed. You can turn it on in Windows: {1}." -f $DisplayGroup, $sharingPath) "Warn"
+            Write-Status ("Windows on this PC has no firewall group named '{0}', under that name or Windows' own group id. Nothing was changed. You can turn it on in Windows: {1}." -f $DisplayGroup, $sharingPath) "Warn"
             Write-Log ("Enable-BastionFirewallGroupInbound group={0} not found: {1}" -f $DisplayGroup, $_.Exception.Message) -Level Warning -NoConsole
             return $false
         }
@@ -1262,7 +1289,7 @@ function Disable-BastionFirewallGroupInbound {
     param([Parameter(Mandatory)][string]$DisplayGroup)
     # Bastion Apply style: disable currently enabled inbound rules in the group.
     try {
-        $rules = @(Get-NetFirewallRule -DisplayGroup $DisplayGroup -ErrorAction Stop |
+        $rules = @(Get-BastionFirewallGroupRule -DisplayGroup $DisplayGroup |
             Where-Object {
                 $_.Direction -eq "Inbound" -and (
                     $_.Enabled -eq $true -or $_.Enabled -eq "True"

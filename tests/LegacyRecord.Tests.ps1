@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/LegacyRecord.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for undo and CVE undo records left by 16.0 or 16.0.1 (16.0.2 review 2, BL1).
 #       Those versions kept the record after Undo, so Bastion cannot tell whether its settings were
 #       already put back. Before the YES prompt in Apply, Undo and the CVE fixes, Bastion asks the

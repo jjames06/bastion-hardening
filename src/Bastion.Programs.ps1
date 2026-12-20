@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Programs.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Catalog-only winget installs (no free-typed package IDs) and uninstall-on-confirm.
 # Called by: Programs menu, Apply install queue, Uninstall menu 10.
 # Calls: winget with IDs from the catalog in Init.

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.NeverLower.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). 16.0.2 review 4 paths that change Windows (all faked): the old
 #       Defender health task found at start (Y moves it into the data folder and checks it, N or no
 #       answer turns it off, a failed move turns it off), and the Follina fix, which removes ms-msdt

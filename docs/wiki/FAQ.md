@@ -1,4 +1,4 @@
-﻿# FAQ
+# FAQ
 
 ## Is Bastion antivirus?
 
@@ -14,7 +14,7 @@
 
 ## Which file do I download?
 
-Prefer **v16.0.2** (the v16.0 modular line) (known CVE checks on main menu **C**; Defender update health; FIREWALL-LAN; opt-in LanHygiene; Recovery gateway fingerprint). GitHub Releases publishes the **v16.0** and **v16.0.2** zips; prefer the latest.
+Prefer **v16.0.3** (the v16.0 modular line) (known CVE checks on main menu **C**; Defender update health; FIREWALL-LAN; opt-in LanHygiene; Recovery gateway fingerprint). GitHub Releases publishes the **v16.0**, **v16.0.2** and **v16.0.3** zips; prefer the latest.
 
 - **Official site / GitHub Latest:** https://www.operationlockedin.com/bastion/download and https://github.com/jjames06/bastion-hardening/releases/latest  
 
@@ -143,7 +143,7 @@ Firewall Apply locks remote groups on purpose. Open Recovery **→ 3 Network →
 
 ## Will Undo put everything back?
 
-**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed. On Windows 11, for DNS servers Bastion knows, Undo turns encrypted DNS (DNS over HTTPS) on with no fallback to plain DNS, even if it was off before (if you had set it with fallback on yourself, that connection's setting comes back, but Windows' own list of encrypted DNS servers keeps fallback off for that server); if websites then stop loading on a network that blocks encrypted DNS, see [If websites stop loading after Undo](Recovery-cookbook#if-websites-stop-loading-after-undo).
+**No.** Undo restores tracked services, firewall groups, an encrypted DNS snapshot (when a DNS Apply stored one), and the Remote Desktop Services start type (when RdpHostLock ran; Remote Desktop itself stays off). It does not reinstall Appx/OneDrive and does not clear browser enterprise policies (use Recovery browser **Default**). DNS restore is best-effort if adapters changed. A connection that got its DNS servers automatically from the network goes back to automatic DNS (from 16.0.3). On Windows 11, for DNS servers you set yourself that Bastion knows, Undo turns encrypted DNS (DNS over HTTPS) on with no fallback to plain DNS, even if it was off before (if you had set it with fallback on yourself, that connection's setting comes back, but Windows' own list of encrypted DNS servers keeps fallback off for that server); if websites then stop loading on a network that blocks encrypted DNS, see [If websites stop loading after Undo](Recovery-cookbook#if-websites-stop-loading-after-undo).
 
 ## Where do I get help?
 

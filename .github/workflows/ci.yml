@@ -178,7 +178,9 @@ jobs:
     # the suite does not notice fails this job and is named in the log and the job summary.
     name: Known bad patches (${{ matrix.shell }})
     runs-on: windows-latest
-    timeout-minutes: 60
+    # 16.0.3 (P11): Windows PowerShell 5.1 runs each patch about twice as slowly as PowerShell 7
+    # (26 to 46 minutes of the old 60 in December 2026), and every release adds patches.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
