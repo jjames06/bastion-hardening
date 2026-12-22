@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Bastion.TestHelpers.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Shared Pester helpers. Module paths in the bootstrap's load order, the deny-by-default
 #       safety net, the TestDrive data directory, and the System-test gate.
 # Called by: Every tests/*.Tests.ps1 (dot-sourced in BeforeDiscovery and BeforeAll).
@@ -481,6 +481,69 @@ function Get-BastionCaseCollisions {
 # -----------------------------------------------------------------------------
 # Data directory under TestDrive
 # -----------------------------------------------------------------------------
+
+function Find-BastionCveUnrecordedRegistryWrite {
+    <#
+      Purpose:
+        List registry writes in a parsed Bastion.Cve.ps1 that do not go through the recorded
+        helpers (Set-BastionRegDword, Restore-BastionRegDword, Remove-BastionEmptyCveKey), so the
+        round-trip rows would not follow them. Finds PowerShell registry cmdlets, reg.exe (called
+        directly or through Start-Process) with a writing verb, and .NET registry writes
+        (SetValue, DeleteValue, CreateSubKey, DeleteSubKey, DeleteSubKeyTree, SetAccessControl).
+        16.0.3 (P11): the check before only knew the cmdlets.
+      Return:
+        [string[]] one line per write found ("line N: what in function").
+    #>
+    param([Parameter(Mandatory)]$Ast)
+    $writers = @("New-ItemProperty", "Set-ItemProperty", "Remove-ItemProperty", "New-Item", "Set-Item", "Remove-Item", "Rename-ItemProperty", "Copy-ItemProperty", "Clear-ItemProperty")
+    $allowed = @("Set-BastionRegDword", "Restore-BastionRegDword", "Remove-BastionEmptyCveKey")
+    $regVerbs = '^(?i)(add|delete|import|copy|restore|load|unload)$'
+    $netWrites = @("SetValue", "DeleteValue", "CreateSubKey", "DeleteSubKey", "DeleteSubKeyTree", "SetAccessControl")
+    $found = [System.Collections.Generic.List[string]]::new()
+    $fnOf = {
+        param($n)
+        $fn = $n.Parent
+        while ($fn -and -not ($fn -is [System.Management.Automation.Language.FunctionDefinitionAst])) { $fn = $fn.Parent }
+        if ($fn) { $fn.Name } else { "(top level)" }
+    }
+    foreach ($c in @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))) {
+        $name = [string]$c.GetCommandName()
+        $fname = & $fnOf $c
+        $text = $c.Extent.Text
+        if ($name -eq "Set-BastionRegDword" -and $fname -ne "Invoke-BastionCveRegFix") { [void]$found.Add("line $($c.Extent.StartLineNumber): Set-BastionRegDword called from $fname"); continue }
+        if ($allowed -contains $fname) { continue }
+        # reg.exe, called directly: the first plain word after it is the verb.
+        if ($name -match '^(?i)reg(\.exe)?$') {
+            $verb = ""
+            foreach ($e in @($c.CommandElements | Select-Object -Skip 1)) { if ($e -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $verb = [string]$e.Value; break } }
+            if ($verb -match $regVerbs) { [void]$found.Add("line $($c.Extent.StartLineNumber): reg.exe $verb in $fname") }
+            continue
+        }
+        # reg.exe through Start-Process: a writing verb anywhere in the arguments.
+        if ($name -ieq "Start-Process" -and $text -match '(?i)reg(\.exe)?["'']?\s') {
+            if ($text -match '(?i)["''\s](add|delete|import|copy|restore|load|unload)["''\s,)]') {
+                # Known and accounted for: the Follina revert imports Bastion's own checked copy (not covered).
+                if ($fname -eq "Invoke-BastionCveRevertItem" -and $text -match '"import", \$copy') { continue }
+                [void]$found.Add("line $($c.Extent.StartLineNumber): reg.exe through Start-Process in $fname")
+            }
+            continue
+        }
+        if ($writers -notcontains $name) { continue }
+        # Known and accounted for: the Follina key removal (not covered) and temporary files in the data folder.
+        if ($fname -eq "Invoke-BastionCveRemediate" -and $text -match '-LiteralPath \$key -Recurse') { continue }
+        if ($fname -eq "Invoke-BastionCveRevertItem" -and $text -match '-LiteralPath \$copy ') { continue }
+        [void]$found.Add("line $($c.Extent.StartLineNumber): $name in $fname")
+    }
+    foreach ($m in @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true))) {
+        $member = ""
+        try { $member = [string]$m.Member.Value } catch {}
+        if ($netWrites -notcontains $member) { continue }
+        $fname = & $fnOf $m
+        if ($allowed -contains $fname) { continue }
+        [void]$found.Add("line $($m.Extent.StartLineNumber): .NET $member in $fname")
+    }
+    return @($found)
+}
 
 function Set-BastionTestDataDirectory {
     <#

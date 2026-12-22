@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Undo.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for the undo records. A later Apply or CVE batch must keep the priors from BEFORE
 #       the first one (services, firewall rules, DNS, RDP host, CVE registry values), secrets stay
 #       DPAPI-only, and undo files written by 16.0 and 16.0.1 (tests/fixtures) still load and merge.

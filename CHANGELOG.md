@@ -7,6 +7,104 @@ From 16.0.2 on, every change that ships gets a new version number and an entry h
 A published release zip is never replaced. The version you see in the Bastion banner
 always matches the zip name and this file.
 
+## 16.0.3 - 2026-12-19
+
+**What this means for your PC:** 16.0.3 does not harden anything new. It fixes how Undo puts
+back DNS on a connection that got its DNS servers automatically from your network, tidies up
+after the known CVE fixes are reversed, makes the Recovery LAN screen work on Windows in other
+languages, and makes one error message plainer. Installing 16.0.3 changes no Windows setting.
+Updating is recommended, especially if you use Undo after a DNS Apply.
+
+### Fixed
+- **Undo now puts automatic DNS back as automatic.** Before 16.0.3, if your connection got its
+  DNS servers automatically from your network (most home networks work this way), Apply saved
+  the servers your network handed out as if you had typed them in yourself. Undo then set those
+  servers by hand, so the connection no longer followed your network's DNS. If your network
+  handed out a server Bastion knows as an encrypted DNS server (for example Google's 8.8.8.8),
+  Undo also turned encrypted DNS on for it with no fallback to plain DNS, which you never chose.
+  Bastion now tells servers you set yourself from servers the network hands out, and Undo sets
+  an automatic connection back to automatic. If you had turned encrypted DNS on for that
+  connection yourself, that setting comes back too. We confirmed the old behaviour, and the
+  fix, on Windows 11.
+  This also works when the undo record was saved by an older version: if the servers it lists
+  are exactly the ones your network hands out now, Undo sets the connection back to automatic.
+  If you set IPv6 DNS servers yourself on that connection, Undo keeps the older behaviour (it
+  puts back the IPv4 servers only), because setting a connection to automatic would also remove
+  your IPv6 servers.
+  **If you already ran Undo with an older version** and DNS on a connection now shows servers
+  you did not type in, set it back to automatic: in Bastion choose Recovery (main menu **9**) >
+  **3** Network > **3** (DNS to automatic), or in Windows Settings set **DNS server
+  assignment** to **Automatic (DHCP)**.
+- **Reversing the known CVE fixes now removes the empty registry keys those fixes created.**
+  Some fixes create a Windows policy key that was not there before (for example the Point and
+  Print key). Before 16.0.3, reversing the fix removed the values but left the empty key. An
+  empty key changes nothing in Windows, but it should not stay behind. Bastion now removes such
+  a key only when Bastion's own fix created it and it is empty again. A key that was there
+  before, or that now holds anything else, is kept. Keys above it in the registry are kept.
+- **The LAN firewall groups are found on Windows in other languages.** Turning Network
+  Discovery, mDNS or File and Printer Sharing on or off in Recovery (main menu **9** > **3**
+  Network) used to stop with "no firewall group named ..." on Windows that is not in English,
+  because Windows names these groups in its own language. For the same reason, Apply's firewall
+  section did not lock these groups there, and Undo and the security audit did not see them.
+  Bastion now also finds them by Windows' own group id, which is the same in every language, in
+  Dry Run, Apply, Undo, the audit and Recovery alike. Recovery still turns on only the rules
+  Windows itself turns on by default. The remote access groups (Remote Desktop, Remote
+  Assistance, Windows Remote Management) are still looked up by their English name only; see
+  "Good to know".
+- **A plainer stop message for the data folder.** When Windows will not let Bastion set its
+  data folder aside at startup, the message no longer shows Windows' own technical error text.
+  It says in plain words what happened and that nothing was changed.
+
+### Good to know
+- **Undo keeps encrypted DNS on (Windows 11).** This is how 16.0.2 already worked; these notes
+  now say it. On Windows 11, when Undo puts back DNS servers you had set yourself, and Bastion
+  knows them as encrypted DNS servers (Quad9, Cloudflare, Google or OpenDNS, or one already in
+  Windows' own list), Undo turns DNS over HTTPS on for them, even if it was off before Apply.
+  It also turns **Fallback to plaintext** off, so Windows never sends those lookups
+  unencrypted. If you had set encrypted DNS with fallback on yourself before Apply, that
+  connection's setting comes back, but Windows' own list of encrypted DNS servers still has
+  fallback off for that server. We do this because encrypted DNS stops other people on the
+  network from reading or changing the names your PC looks up. Undo does not add encrypted DNS
+  for a DNS server Bastion does not know (for example your router's own address), or for a
+  connection that got its DNS servers automatically from the network. Windows 10 does not use
+  encrypted DNS for your network connections, so this does not affect it.
+- **If websites stop loading after Undo** on Windows 11, on a workplace, school, hotel or other
+  public network: some of these networks block encrypted DNS, and with fallback off, websites
+  will not open by name. Turn **Fallback to plaintext** on for that connection in Windows
+  Settings (we tested on Windows 11 that allowing fallback on the connection makes websites load
+  again, even though Windows' own list keeps fallback off), set DNS over HTTPS to **Off**, or set DNS back to automatic in Recovery (main
+  menu 9 > 3 Network > 3). The steps are in the Recovery cookbook
+  (`docs/wiki/Recovery-cookbook.md`), under "If websites stop loading after Undo".
+- **Windows in other languages: remote access groups.** On Windows that is not in English,
+  Recovery's remote access screen can show the Remote Desktop, Remote Assistance and Windows
+  Remote Management firewall groups as not present, and cannot lock them from there. We have not
+  yet checked their group ids on a real Windows, so 16.0.3 does not change this. To check them,
+  open Windows Security > Firewall & network protection > Allow an app through firewall.
+- **What Bastion trusts.** Recovery's LAN screen turns on only the firewall rules Windows' own
+  list of default rules turns on. If an administrator changed that list, Bastion trusts the
+  changed list: an administrator already controls the whole PC. This is now written down in
+  `docs/KNOWN-ISSUES.md`.
+
+### Tests
+- New checks lock each fix above: automatic DNS is recorded and restored as automatic (and the
+  owner's own encrypted DNS setting comes back), an empty key Bastion's CVE fix created is
+  removed and every other key is kept, LAN groups are found by group id on Windows in another
+  language (and Dry Run, Apply, Undo and the audit all look them up the same way), a record from
+  an older version that lists the network's own servers is restored as automatic, IPv6 servers
+  you set yourself are never reset, and the data folder message has no Windows error text. New known bad patches prove
+  these checks fail if that changes.
+- The check that CVE fixes change the registry only through Bastion's recorded helpers now also
+  finds changes made with reg.exe or with .NET registry calls.
+- The known bad patch check no longer counts a patch as caught when tests fail only because a
+  test file's setup crashed; that now counts as broken. Its time limit on CI is now 90 minutes.
+- Line endings for the documents (`*.md`, `LICENSE`, `NOTICE`) are now fixed, so every way of
+  getting the source gives the same files.
+- New checks lock the encrypted DNS behaviour of Undo: Undo turns encrypted DNS on, with no
+  fallback to plain DNS, for a known server you set yourself, and adds none for a server
+  Bastion does not know or for automatic DNS.
+- The release check refuses to build while this file still has an "Unreleased" section, or
+  when its first entry is not the version being released.
+
 ## 16.0.2 - 2026-12-14
 
 **What this means for your PC:** 16.0.2 does not harden anything new. It changes how Apply

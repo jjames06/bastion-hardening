@@ -8,7 +8,7 @@ Ordered path from a clean download to a careful first Apply, then verify and rec
 
 | This guide is | This guide is not |
 |---------------|-------------------|
-| A **user handbook** for **Bastion v16.0.2** (v16.0 modular line) builds on a **personal** Windows 10/11 PC you administer | A substitute for reading Dry Run lines and in-app Help (menu **11**) on *your* machine |
+| A **user handbook** for **Bastion v16.0.3** (v16.0 modular line) builds on a **personal** Windows 10/11 PC you administer | A substitute for reading Dry Run lines and in-app Help (menu **11**) on *your* machine |
 | An ordered workflow: right build, safety gates, first Apply, verify, fix side effects | A promise that every app, game, printer, or network setup will keep working after hardening |
 | Honest about section defaults, side effects, and partial Undo | Antivirus, enterprise MDM/Intune guidance, or a "debloat everything" script |
 | Links into Recovery, StrictHandle, FAQ, and modular source review | A place to invent features that are not in the product |
@@ -29,10 +29,10 @@ Confirm all of these before you download or Apply:
 
 If you are not comfortable with restore points and Recovery, **do not run Apply**.
 
-## 3. Get the right build (v16.0.2, Unblock, bat only)
+## 3. Get the right build (v16.0.3, Unblock, bat only)
 
 1. Open **https://www.operationlockedin.com/bastion/download** (resolves the same GitHub Latest zip) **or** **https://github.com/jjames06/bastion-hardening/releases/latest**.
-2. Prefer **v16.0.2** (v16.0 modular line): plain-text `src\` modules, thin bootstrap, `MANIFEST.sha256` integrity, forced black console theme, Help colors for dark UI, known CVE checks, Defender update health, opt-in LanHygiene (no assumed ISP modem). This tree is **v16.0.2**. GitHub Releases publishes the v16.0 and v16.0.2 zips; prefer the latest.
+2. Prefer **v16.0.3** (v16.0 modular line): plain-text `src\` modules, thin bootstrap, `MANIFEST.sha256` integrity, forced black console theme, Help colors for dark UI, known CVE checks, Defender update health, opt-in LanHygiene (no assumed ISP modem). This tree is **v16.0.3**. GitHub Releases publishes the v16.0, v16.0.2 and v16.0.3 zips; prefer the latest.
 3. Download **`bastion-hardening-v*.zip`** (or run this local tree).
 4. **Unblock the zip** before extract: right-click zip -> **Properties** -> check **Unblock** if shown -> **OK**. Skipping this often causes *running scripts is disabled on this system*.
 5. Extract to a path **you** control (for example `C:\Tools\`). Expect one folder such as `bastion-hardening-v16.0\`.

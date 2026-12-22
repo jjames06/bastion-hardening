@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Services.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: High-risk and Xbox service lists, firewall groups, scheduled-task paths. Disable/restore with undo.
 # Called by: Apply Services, Dry Run, Recovery.
 # Calls: sc.exe / Get-Service / netsh as documented in functions.

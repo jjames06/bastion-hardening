@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: Bastion-Hardening.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Thin elevated bootstrap. Dot-sources src\Bastion.*.ps1 in fixed order into THIS runspace so $script: state is shared. Then enters menus (or smoke-load).
 # Called by: Bastion-Hardening.bat. Direct .ps1 double-click often dies on Restricted policy.
 # Calls: Every src\Bastion.*.ps1 via $script:BastionSourceModules. Verifies src\MANIFEST.sha256.
@@ -9,7 +9,7 @@
 # Map: docs/CODEMAP.md - read that file first for the run/load graph.
 <#
 .SYNOPSIS
-    Bastion Hardening Framework v16.0.2 FINAL
+    Bastion Hardening Framework v16.0.3 FINAL
 
 .DESCRIPTION
     Selective Windows hardening for a personal or small-team workstation.
@@ -40,7 +40,7 @@
     Used by packaging smoke tests; skips menus and data-store full UI path after load.
 
 .NOTES
-    Version 16.0.2 FINAL. System Restore is the strongest rollback. Run elevated.
+    Version 16.0.3 FINAL. System Restore is the strongest rollback. Run elevated.
     Save as UTF-8 (ASCII subset preferred). Licensed under GNU GPLv3 - see LICENSE
     and NOTICE in the project root.
 
@@ -64,6 +64,7 @@
     v16.0 patch: FIREWALL-LAN; SMBDirect; Office Click-to-Run reminder; SMBv3 DisableCompression; RDP NLA; finish-it-yourself banners; CVE undo DPAPI wrap (no plaintext fallback); Bastion-folder directory ACL; scan cache for Defender/SMB1/firewall; faster Office detect (no full Uninstall hive walk). Product version stays 16.0.
     v16.0.1: Prepared but not released on its own; included in 16.0.2. Links open only after full https address validation (System.Uri parse). Source downloads from GitHub (git clone or Download ZIP) now pass the MANIFEST integrity check (.gitattributes pins CRLF). Release zip uses standard forward-slash entry names. Plain-words message when Bastion files are damaged.
     v16.0.2: Undo keeps the state from before the FIRST Apply (a second Apply no longer wipes service, firewall, DNS or RDP host undo; CVE undo accumulates) and restores firewall rules one by one. Write-Log no longer recurses when the data folder is not named Bastion. Read-ConfirmYes needs exact YES. Test-SafeInstallRoot refuses the Windows folder itself. An unreadable undo or CVE undo file is moved aside (renamed, kept for support), never overwritten blind; Undo and CVE revert change nothing on a damaged record. Data folder ACL set once per folder per session. Includes 16.0.1. From 16.0.2 on, every shipped change gets a new version number.
+    v16.0.3: Undo sets a connection that had automatic DNS back to automatic (the DNS snapshot tells hand-set servers from servers the network hands out) and adds no encrypted DNS for a server the network handed out. CVE revert removes an empty registry key its own fix created. Dry Run, Apply, Undo, the audit and Recovery find firewall groups by Windows' group id on Windows in other languages. Plain-words data folder stop message.
 #>
 param(
     [switch]$BastionSmokeLoadOnly

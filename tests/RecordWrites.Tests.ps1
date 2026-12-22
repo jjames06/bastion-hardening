@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/RecordWrites.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for how record files are written (16.0.2 review 2): every undo, CVE undo and
 #       config record is written to a temporary file in the same folder, locked down, then swapped
 #       in, so a save that fails part way keeps the earlier record (S1, reviewer R2-3).

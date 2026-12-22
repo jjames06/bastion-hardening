@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Apply.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: ONLY module that should persist most system changes after Dry Run: Security Audit, Apply, Quick Harden, System Restore Point create/check.
 # Called by: Menus 7/8/Quick. Pack smoke does not Apply.
 # Calls: Services, Dns, Harden, Programs, Browsers. Save-UndoData after Apply.
@@ -864,7 +864,10 @@ function Invoke-SelfTest {
     try {
         $openGroups = @()
         foreach ($g in $script:FirewallGroups) {
-            $rules = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
+            # 16.0.3: by name, then by group id (Windows in another language), like Dry Run and Apply.
+            $found = @()
+            try { $found = @(Get-BastionFirewallGroupRule -DisplayGroup $g) } catch { $found = @() }
+            $rules = @($found |
                 Where-Object { $_.Enabled -eq "True" -and $_.Direction -eq "Inbound" -and $_.Action -eq "Allow" })
             if ($rules.Count -gt 0) { $openGroups += ("{0}({1})" -f $g, $rules.Count) }
         }
@@ -1442,7 +1445,11 @@ function Invoke-ApplyHardening {
         $plan = [System.Collections.Generic.List[object]]::new()
         foreach ($g in $script:FirewallGroups) {
             try {
-                $rules = @(Get-NetFirewallRule -DisplayGroup $g -ErrorAction SilentlyContinue |
+                # 16.0.3: by name, then by group id, so Apply locks on Windows in another language
+                # what Dry Run said it would. A group missing under both is skipped, as before.
+                $found = @()
+                try { $found = @(Get-BastionFirewallGroupRule -DisplayGroup $g) } catch { $found = @() }
+                $rules = @($found |
                     Where-Object {
                         $_.Direction -eq "Inbound" -and (
                             $_.Enabled -eq $true -or $_.Enabled -eq "True"

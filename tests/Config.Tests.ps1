@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Config.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for Bastion.Config.ps1: DPAPI Protect/Unprotect round trip (CurrentUser, in
 #       memory) and Bastion-Config.json save/load inside TestDrive.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).
@@ -259,6 +259,29 @@ Describe "The data folder is created locked, checked, and never adopted when uns
         $script:BastionDataFolderVerified | Should -BeNullOrEmpty
         Should -Invoke New-BastionProtectedDirectory -Times 0 -Exactly -ParameterFilter { $Path -eq $p }
         Test-Path -LiteralPath $p | Should -BeTrue -Because "the folder was left where it was"
+    }
+
+    It "16.0.3: the move-aside stop message is plain words only, without Windows' own error text" {
+        $p = New-InitDir "init-stuck-plain"
+        & $script:RealNewItem -ItemType Directory -Path $p | Out-Null
+        Mock Test-BastionDataFolderTrusted { [PSCustomObject]@{ Ok = $false; Reason = "a link (test)" } }
+        Mock Move-BastionFolderAside { throw "Access to the path 'C:\ProgramData\Bastion' is denied." }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Not -Match "Access to the path" -Because "Windows' own reason is not plain words (PR #119 follow-up)"
+        $r.Message | Should -Not -Match "is denied"
+        $r.Message | Should -Match "would not let Bastion move it aside"
+        $r.Message | Should -Match "Nothing was changed"
+    }
+
+    It "16.0.3: an unexpected error while setting up the data folder gives plain words only" {
+        $p = New-InitDir "init-throw-plain"
+        Mock Get-Item { throw "Exception calling GetAccessControl with 1 argument(s): Attempted to perform an unauthorized operation." } -ParameterFilter { $LiteralPath -eq $p }
+        Mock New-BastionProtectedDirectory { throw "Exception calling GetAccessControl with 1 argument(s): Attempted to perform an unauthorized operation." }
+        $r = Initialize-BastionDataFolder -Path $p
+        $r.Ok | Should -BeFalse
+        $r.Message | Should -Match "stopped before changing anything"
+        $r.Message | Should -Not -Match "Exception calling|unauthorized operation" -Because "exception text is not plain words"
     }
 
     It "review 4 (M2): the move aside is Directory.Move (one rename), not Move-Item" {

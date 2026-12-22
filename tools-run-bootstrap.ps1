@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools-run-bootstrap.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Unblock-File on the extracted tree (Mark of the Web) then launch Bastion-Hardening.ps1 with Process Bypass.
 # Called by: Bastion-Hardening.bat.
 # Calls: Unblock-File, powershell.exe -ExecutionPolicy Bypass.

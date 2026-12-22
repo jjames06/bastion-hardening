@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/System.UndoMerge.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: System-tagged (CI only). Apply twice (second time with everything already hardened and a
 #       different DNS provider), then Undo: Windows must be back to the state from BEFORE the first
 #       Apply, rule by rule for the firewall. Also Undo from a 16.0.1 undo file, and CVE remediation

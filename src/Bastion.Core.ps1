@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Core.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Log, menu primitives, Open-UrlSafe, write helpers, pause/header. Shared by every later module.
 # Called by: Load order 2. Menus and Apply call these constantly.
 # Calls: Init state. Open-UrlSafe starts the default handler for a URL the caller already chose.

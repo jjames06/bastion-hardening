@@ -1,5 +1,5 @@
 # CODEMAP FILE: tests/mutations/KnownBadPatches.psd1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Data only. Deliberate bugs ("known bad patches") for tools/Invoke-BastionMutationCheck.ps1.
 #       Each one is applied alone to a throwaway copy of the repository, and the Pester suite must
 #       then fail. Find must match the file exactly once; Tests lists the test files expected to
@@ -205,6 +205,196 @@
             File = "src/Bastion.Config.ps1"
             Find = '        return [Convert]::ToBase64String($prot)'
             Replace = '        return [Convert]::ToBase64String($bytes)'
+            Tests = @("Config.Tests.ps1")
+        }
+        @{
+            Id = "undo-doh-fallback-allowed-dnsclient"
+            What = "Undo registers a known encrypted DNS server with falling back to plain DNS allowed (DnsClient list)"
+            File = "src/Bastion.Dns.ps1"
+            Find = '-AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop'
+            Replace = '-AllowFallbackToUdp $true -AutoUpgrade $true -ErrorAction Stop'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-fallback-allowed-netsh"
+            What = "Undo tells netsh to allow falling back to plain DNS for a known encrypted DNS server"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'dns set encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=no'
+            Replace = 'dns set encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=yes'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-flags-with-fallback"
+            What = "The adapter's encrypted DNS key is written with the plain DNS fallback bit (21 instead of 17)"
+            File = "src/Bastion.Init.ps1"
+            Find = '$script:BastionDnsDohInterfaceFlags = 17'
+            Replace = '$script:BastionDnsDohInterfaceFlags = 21'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "snapshot-doh-not-inferred"
+            What = "The snapshot no longer marks encrypted DNS for a known server the owner had without it"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($doh.Count -eq 0 -and $servers.Count -gt 0) {'
+            Replace = 'if ($false) {'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-known-template-skipped"
+            What = "Undo no longer turns encrypted DNS on for a known server when the record holds no encrypted DNS entry"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if (-not $tpl) { continue }'
+            Replace = 'if ($true) { continue }'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "undo-doh-netsh-add-fallback-allowed"
+            What = "When netsh cannot update an entry, Undo adds it with falling back to plain DNS allowed"
+            File = "src/Bastion.Dns.ps1"
+            Find = '$null = & netsh.exe dns add encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=no'
+            Replace = '$null = & netsh.exe dns add encryption "server=$ip" "dohtemplate=$DohTemplate" autoupgrade=yes udpfallback=yes'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "doh-windows-list-ignored"
+            What = "Bastion no longer uses Windows' own list of encrypted DNS servers for a server it does not know itself"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($row -and $row.DohTemplate) { return [string]$row.DohTemplate }'
+            Replace = 'if ($false) { return [string]$row.DohTemplate }'
+            Tests = @("System.UndoEncryptedDns.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "release-allows-unreleased-changelog"
+            What = "The release check no longer refuses a CHANGELOG that still has an Unreleased section"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = '        if ($atx -or $setext) {'
+            Replace = '        if ($false) {'
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-case-sensitive"
+            What = "The release check finds only 'Unreleased' with a capital U (lowercase slips through)"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "`$atx = `$lines[`$i] -imatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Replace = "`$atx = `$lines[`$i] -cmatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-indent-missed"
+            What = "The release check misses an Unreleased heading indented by spaces"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "-imatch '^\s{0,3}#{1,6}\s*\[?Unreleased\b'"
+            Replace = "-imatch '^#{1,6}\s*\[?Unreleased\b'"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-unreleased-setext-missed"
+            What = "The release check misses an Unreleased heading underlined with dashes or equals signs"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = '$setext = ($lines[$i] -imatch'
+            Replace = '$setext = $false -and ($lines[$i] -imatch'
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-first-entry-no-date-or-boundary"
+            What = "The release check accepts a first entry with no date, or a longer version such as 16.0.20 for 16.0.2"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = "[regex]::Escape(`$version) + ' - [0-9]{4}-[0-9]{2}-[0-9]{2}\s*`$')"
+            Replace = "[regex]::Escape(`$version))"
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "release-empty-changelog-unclear"
+            What = "A CHANGELOG with no entries gives a confusing message instead of the plain one"
+            File = "tools/Test-BastionReleaseTag.ps1"
+            Find = '    if ($null -eq $first) {'
+            Replace = '    if ($false) {'
+            Tests = @("Version.Tests.ps1")
+        }
+        @{
+            Id = "dns-automatic-pinned-as-hand-set"
+            What = "16.0.3 S45: the DNS snapshot records the network's servers for automatic DNS again, so Undo pins them as if set by hand"
+            File = "src/Bastion.Dns.ps1"
+            Find = '            if ($assign.Source -eq "Automatic") { $servers = @() }'
+            Replace = '            if ($false) { $servers = @() }'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "dns-legacy-record-pinned"
+            What = "16.0.3 review: Undo of a 16.0.2 DNS record pins the network's own servers again (and turns on encrypted DNS with no fallback for 8.8.8.8)"
+            File = "src/Bastion.Dns.ps1"
+            Find = '    if ($hasSource) { return $false }'
+            Replace = '    return $false'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "dns-ipv6-hand-set-reset"
+            What = "16.0.3 review: a connection with IPv6 DNS servers set by hand is recorded as automatic, so Undo resets and removes them"
+            File = "src/Bastion.Dns.ps1"
+            Find = '            if ($manual6) { return @{ Source = "Unknown"; Servers = @(); DhcpServers = @($dhcp); ManualIpv6 = $true } }'
+            Replace = '            if ($false) { }'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "dns-automatic-owner-doh-lost"
+            What = "16.0.3 S45: Undo to automatic DNS drops the owner's own encrypted DNS setting for that connection"
+            File = "src/Bastion.Dns.ps1"
+            Find = 'if ($srv -and $tpl -and (Set-BastionInterfaceDohEntry'
+            Replace = 'if ($false -and $srv -and $tpl -and (Set-BastionInterfaceDohEntry'
+            Tests = @("System.DnsAutomatic.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-keeps-created-key"
+            What = "16.0.3 P10: the CVE revert leaves the empty key its own fix created"
+            File = "src/Bastion.Cve.ps1"
+            Find = '    foreach ($kp in $created) { [void](Remove-BastionEmptyCveKey -Path $kp) }'
+            Replace = '    foreach ($kp in $created) { }'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-removes-non-empty-key"
+            What = "16.0.3 P10: the CVE revert removes a key it created even when something else was added to it"
+            File = "src/Bastion.Cve.ps1"
+            Find = '        if ([int]$k.ValueCount -ne 0 -or [int]$k.SubKeyCount -ne 0) { return $false }'
+            Replace = '        if ($false) { return $false }'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "cve-revert-removes-key-that-was-there"
+            What = "16.0.3 P10: the CVE fix records every key as created by Bastion, so the revert removes a key that was there before"
+            File = "src/Bastion.Cve.ps1"
+            Find = '    $keyCreated = -not (Test-Path -LiteralPath $Path)'
+            Replace = '    $keyCreated = $true'
+            Tests = @("System.CveRevertKeys.Tests.ps1")
+            NeedsSystem = $true
+        }
+        @{
+            Id = "lan-group-english-name-only"
+            What = "16.0.3: the Recovery LAN screen looks firewall groups up by English name only, so it fails on Windows in another language"
+            File = "src/Bastion.Recovery.ps1"
+            Find = '        return @(Get-NetFirewallRule -Group $id -ErrorAction Stop)'
+            Replace = '        throw'
+            Tests = @("NeverLower.Tests.ps1")
+        }
+        @{
+            Id = "move-aside-shows-windows-error-text"
+            What = "16.0.3: the data folder move-aside stop message shows Windows' own error text again"
+            File = "src/Bastion.Config.ps1"
+            Find = 'Message = ($moveFailText -f $p, $check.Reason) }'
+            Replace = 'Message = (($moveFailText -f $p, $check.Reason) + " (" + $_.Exception.Message + ")") }'
             Tests = @("Config.Tests.ps1")
         }
     )

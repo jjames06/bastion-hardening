@@ -30,7 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\Invoke-BastionLint.ps1
 | Tests | Tag | Your PC | CI (GitHub Actions) |
 |-------|-----|---------|---------------------|
 | `SafetyNet`, `Core`, `Validators`, `Manifest`, `Version`, `Config`, `Undo`, `ErrorPaths`, `UndoLifecycle`, `RecordTrust`, `RecordWrites`, `LegacyRecord`, `NeverLower`, `RealAcl`, `Wording` | none (pure) | Yes | Yes, on 5.1 and 7 |
-| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths`, `System.NeverLower`, `System.RoundTrip` (except its inventory tests, which are pure) | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
+| `System.DryRun`, `System.Apply`, `System.Undo`, `System.UndoMerge`, `System.ErrorPaths`, `System.NeverLower`, `System.RoundTrip`, `System.UndoEncryptedDns`, `System.DnsAutomatic`, `System.CveRevertKeys` (except the round-trip inventory tests, which are pure) | `System` | **No** (skipped) | Yes, on 5.1 and 7 |
 
 Pure tests call functions that only parse, validate or read: link validation, the input prompts (with `Read-Host` mocked), DPAPI round trips in memory, `Bastion-Config.json` save and load inside a temporary folder, the integrity manifest on copies of `src`, and version consistency.
 
@@ -38,7 +38,7 @@ System tests run the real Dry Run, Apply and Recovery Undo code. Every write is 
 
 ## Manual test before a release
 
-The automated tests use fake Windows objects. Before a release the owner also runs Apply and Undo by hand on a spare Windows PC, following the manual checklist for that version. The checklists are in the source repository, not in the release zip: https://github.com/jjames06/bastion-hardening/tree/main/tests/manual (for 16.0.2, `MANUAL-TEST-16.0.2.md`).
+The automated tests use fake Windows objects. Before a release the owner also runs Apply and Undo by hand on a spare Windows PC, following the manual checklist for that version. The checklists are in the source repository, not in the release zip: https://github.com/jjames06/bastion-hardening/tree/main/tests/manual (for 16.0.3, `MANUAL-TEST-16.0.3.md`, which adds to `MANUAL-TEST-16.0.2.md`).
 
 ## The safety net (deny by default)
 

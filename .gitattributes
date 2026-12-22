@@ -13,6 +13,12 @@
 src/** text eol=crlf
 Bastion-Banner.utf8.txt text eol=crlf
 
+# 16.0.3: the documents a copy of the source or the release zip carries, so every way of
+# getting them gives the same bytes (they are not in the MANIFEST).
+*.md text eol=crlf
+LICENSE text eol=crlf
+NOTICE text eol=crlf
+
 *.png binary
 *.jpg binary
 *.ico binary

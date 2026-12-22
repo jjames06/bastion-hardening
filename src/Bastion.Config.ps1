@@ -1,5 +1,5 @@
 # CODEMAP FILE: src/Bastion.Config.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Bastion-Config.json load/save, ACL on the config file, DPAPI Protect/Unprotect for undo blobs (DNS snapshot, RDP prior, CVE undo).
 # Called by: Load order 3. Apply/Recovery/Menus persist through here.
 # Calls: Windows DPAPI CurrentUser.
@@ -367,7 +367,7 @@ function Initialize-BastionDataFolder {
     $notice = $null
     $failText = "Bastion stopped before changing anything on your PC. It could not set up its data folder {0} safely: {1}. Restart the PC and start Bastion again. If this message comes back, download Bastion again from https://www.operationlockedin.com/bastion and contact us there."
     # Review 4 (M2): the move aside is one rename; when Windows refuses it, nothing was changed.
-    $moveFailText = "Bastion stopped before changing anything on your PC. A folder {0} is already there, Bastion does not trust it ({1}), and Windows would not let Bastion move it aside ({2}); usually another program or another signed-in account has a file in it open. Nothing was changed. What to do: sign out every other account on this PC (or restart it), sign in as an administrator, delete the folder {0}, then start Bastion again."
+    $moveFailText = "Bastion stopped before changing anything on your PC. A folder {0} is already there, Bastion does not trust it ({1}), and Windows would not let Bastion move it aside; usually another program or another signed-in account has a file in it open. Nothing was changed. What to do: sign out every other account on this PC (or restart it), sign in as an administrator, delete the folder {0}, then start Bastion again."
     try {
         # Two rounds (review 4, L4): if another account creates the folder between Bastion's check
         # and its create, the second round moves that folder aside too, on the same run. If it is
@@ -389,9 +389,9 @@ function Initialize-BastionDataFolder {
                     Move-BastionFolderAside -Path $p -Destination $aside
                 } catch {
                     $script:BastionDataFolderVerified = $null
-                    $why = $_.Exception.Message
-                    if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
-                    return @{ Ok = $false; Path = $p; Message = ($moveFailText -f $p, $check.Reason, $why) }
+                    # 16.0.3: plain words only. Windows' own reason (for example "Access to the path
+                    # ... is denied.") is not shown; the log is not available yet at this point.
+                    return @{ Ok = $false; Path = $p; Message = ($moveFailText -f $p, $check.Reason) }
                 }
                 $notice = ("Bastion found a folder {0} that it cannot trust: {1}. Another Windows account may have made it. Bastion renamed it to {2} and does not use anything in it; it is kept only for support. Bastion made a new data folder that only administrators can change." -f $p, $check.Reason, (Split-Path -Leaf $aside))
             }
@@ -412,7 +412,8 @@ function Initialize-BastionDataFolder {
         return @{ Ok = $false; Path = $p; Message = ($failText -f $p, "it could not be made safe") }
     } catch {
         $script:BastionDataFolderVerified = $null
-        return @{ Ok = $false; Path = $p; Message = ($failText -f $p, $_.Exception.Message) }
+        # 16.0.3: plain words only (no exception text on screen).
+        return @{ Ok = $false; Path = $p; Message = ($failText -f $p, "Windows reported an unexpected error") }
     }
 }
 

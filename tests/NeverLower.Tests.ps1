@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/NeverLower.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for the owner rule "we never lower security" (16.0.2 review 4): the decisions
 #       Undo, a resumed Undo and a CVE revert make are never weaker than the Windows client
 #       default (firewall on, inbound blocked, Remote Desktop and remote-access rules off, risky
@@ -265,6 +265,52 @@ Describe "Recovery LAN groups turn on only Windows' default rules (review 5, nev
         Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeFalse
         Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
         ($script:Shown -join "`n") | Should -Match "could not read Windows' own list of default firewall rules"
+    }
+
+    It "16.0.3: Windows in another language: a LAN group is found by its language-independent group id and only Windows' default rules are turned on" {
+        # French Windows names the group "Recherche du reseau"; the rules keep the group id
+        # @FirewallAPI.dll,-32752 (seen on Windows 11 build 26300 in the test VM, December 19, 2026).
+        Mock Get-NetFirewallRule {
+            if ($PesterBoundParameters.ContainsKey("DisplayGroup")) { Write-Error -Message ("No MSFT_NetFirewallRule objects found with property 'DisplayGroup' equal to '{0}'." -f @($DisplayGroup)[0]) -Category ObjectNotFound -ErrorAction Stop }
+            if ([string]@($Group)[0] -eq "@FirewallAPI.dll,-32752") { $script:LanRules["Network Discovery"] } else { @() }
+        }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeTrue
+        @($script:LanRules["Network Discovery"] | Where-Object Enabled -eq "True" | ForEach-Object Name) | Should -Be @("NETDIS-NB_Name-In-UDP-Active")
+        ($script:Shown -join "`n") | Should -Not -Match "no firewall group named"
+    }
+
+    It "16.0.3: Windows in another language: the LAN screen status and lock find the group by its id too" {
+        foreach ($r in $script:LanRules["mDNS"]) { $r.Enabled = "True"; $r | Add-Member -NotePropertyName Action -NotePropertyValue "Allow" -Force }
+        Mock Get-NetFirewallRule {
+            if ($PesterBoundParameters.ContainsKey("DisplayGroup")) { Write-Error -Message "No MSFT_NetFirewallRule objects found." -Category ObjectNotFound -ErrorAction Stop }
+            if ([string]@($Group)[0] -eq "@%SystemRoot%\system32\firewallapi.dll,-37302") { $script:LanRules["mDNS"] } else { @() }
+        }
+        (Get-BastionFirewallGroupInboundStatus -DisplayGroup "mDNS").Label | Should -Be "OPEN"
+        Disable-BastionFirewallGroupInbound -DisplayGroup "mDNS" | Should -BeTrue
+        @($script:LanRules["mDNS"] | Where-Object Enabled -eq "True").Count | Should -Be 0
+    }
+
+    It "16.0.3: a group that is missing under both its name and its id still changes nothing and says so" {
+        Mock Get-NetFirewallRule { Write-Error -Message "No MSFT_NetFirewallRule objects found." -Category ObjectNotFound -ErrorAction Stop }
+        Enable-BastionFirewallGroupInbound -DisplayGroup "Network Discovery" -WindowsDefaultOnly | Should -BeFalse
+        Should -Invoke Set-NetFirewallRule -Times 0 -Exactly
+        ($script:Shown -join "`n") | Should -Match "no firewall group named 'Network Discovery'"
+    }
+
+    It "16.0.3: Dry Run, the audit, Apply and Undo all find firewall groups the same way (by name, then by group id), so they agree on Windows in another language" {
+        # Only Get-BastionFirewallGroupRule may look a group up by its English DisplayGroup name.
+        $hits = [System.Collections.Generic.List[string]]::new()
+        foreach ($p in (Get-BastionSourceModulePaths)) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$null, [ref]$null)
+            foreach ($c in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq "Get-NetFirewallRule" }, $true)) {
+                if (@($c.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq "DisplayGroup" }).Count -eq 0) { continue }
+                $fn = $c.Parent
+                while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                $name = if ($fn) { $fn.Name } else { "(top level)" }
+                if ($name -ne "Get-BastionFirewallGroupRule") { [void]$hits.Add(("{0} in {1}, line {2}" -f $name, (Split-Path $p -Leaf), $c.Extent.StartLineNumber)) }
+            }
+        }
+        @($hits) | Should -BeNullOrEmpty -Because "a lookup by the English name alone finds nothing on Windows in another language"
     }
 
     It "LAN menu option 4 (enable all three, after YES) turns on only Windows' default rules in each group" {

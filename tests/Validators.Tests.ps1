@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/Validators.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests for input validators: install-root paths, catalog-only winget IDs, interface GUIDs.
 # Called by: Invoke-Pester (pure: safe on any PC, no System tag).
 # Calls: Test-SafeInstallRoot, Test-CatalogPackageId, Format-BastionInterfaceGuid (string checks only).

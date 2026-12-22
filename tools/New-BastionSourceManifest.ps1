@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools/New-BastionSourceManifest.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Rebuild src/MANIFEST.sha256 after editing any Bastion.*.ps1.
 # Called by: Operator before pack-release.ps1.
 # Calls: Get-FileHash SHA256.

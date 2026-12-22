@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tests/RealAcl.Tests.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: Pure tests that run Bastion's REAL permission checks (Get-BastionFileAclFacts and the
 #       folder checks built on it) against real folders, read only: the system drive root, the
 #       real ProgramData folder, and TestDrive folders given real permission rules. Every other

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # CODEMAP FILE: tools/Invoke-BastionMutationCheck.ps1
-# Product: Bastion Hardening Framework v16.0.2 - selective Windows 10/11 hardening
+# Product: Bastion Hardening Framework v16.0.3 - selective Windows 10/11 hardening
 # Role: "Known bad patch" check. Proves the Pester suite can fail: each saved deliberate bug in
 #       tests/mutations/KnownBadPatches.psd1 is applied, one at a time, to a throwaway COPY of the
 #       repository, and the suite must then FAIL. A patch the suite still passes with "survived",
@@ -15,8 +15,9 @@
 #             or BASTION_TESTS_ALLOW_SYSTEM=1); a patch only those tests can catch is reported as
 #             "not checked here" elsewhere, and is a failure on CI. This script never sets that
 #             variable. The whole suite must pass on the unchanged copy first. A run that does not
-#             finish, or where no test fails but a test file cannot load, is "broken", never
-#             "caught". A patch caught only outside its own Tests files gets a warning.
+#             finish, or where no test fails but a test file cannot load, or where tests fail only
+#             because a test file's setup crashed (16.0.3), is "broken", never "caught"
+#             (tools/BastionMutationVerdict.ps1). A patch caught only outside its own Tests files gets a warning.
 # Map: docs/TESTING.md ("Known bad patches").
 <#
 .SYNOPSIS
@@ -56,12 +57,15 @@ $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::
 $workRoot = Join-Path $tempRoot ("bastion-mutation-{0}" -f [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory -Path $workRoot | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$verdictScript = Join-Path $PSScriptRoot "BastionMutationVerdict.ps1"
+. $verdictScript
 
 # The child that runs Pester and writes what failed as JSON.
 $childScript = Join-Path $workRoot "run-pester.ps1"
 [System.IO.File]::WriteAllText($childScript, @'
-param([string]$Root, [string]$Out, [string]$Files, [string]$ExcludeSystem, [string]$FullName)
+param([string]$Root, [string]$Out, [string]$Files, [string]$ExcludeSystem, [string]$FullName, [string]$Verdict)
 $ErrorActionPreference = "Stop"
+. $Verdict
 # "none" stands for no value: Windows PowerShell 5.1 drops empty arguments passed to -File.
 if ($Files -eq "none") { $Files = "" }
 if ($FullName -eq "none") { $FullName = "" }
@@ -77,7 +81,9 @@ if ($ExcludeSystem -eq "1") { $cfg.Filter.ExcludeTag = @("System") }
 if ($FullName) { $cfg.Filter.FullName = @($FullName -split ";" | Where-Object { $_ }) }
 $r = Invoke-Pester -Configuration $cfg
 $failed = @($r.Failed | ForEach-Object { $_.ExpandedPath })
-$files = @($r.Failed | ForEach-Object {
+# 16.0.3 (P11): tests that failed on their own, not only because a setup block crashed.
+$realFailed = @(Get-BastionMutationRealFailure -Failed $r.Failed)
+$files = @($realFailed | ForEach-Object {
     $f = ""
     try { $f = [string]$_.Block.BlockContainer.Item } catch { $f = "" }
     if (-not $f) { try { $f = [string]$_.ScriptBlock.File } catch { $f = "" } }
@@ -85,12 +91,12 @@ $files = @($r.Failed | ForEach-Object {
 } | Sort-Object -Unique)
 $containers = @($r.FailedContainers | ForEach-Object { [string]$_.Item })
 $firstError = ""
-if (@($r.Failed).Count -gt 0) {
-    try { $firstError = (([string]@($r.Failed)[0].ErrorRecord[0].Exception.Message) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1) } catch { $firstError = "" }
+if ($realFailed.Count -gt 0) {
+    try { $firstError = (([string]@($realFailed)[0].ErrorRecord[0].Exception.Message) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1) } catch { $firstError = "" }
 }
 $selected = @($r.Tests | Where-Object { $_.ShouldRun }).Count
-$o = [ordered]@{ Passed = $r.PassedCount; Failed = $r.FailedCount; FailedContainers = $containers.Count; Skipped = $r.SkippedCount; NotRun = $r.NotRunCount
-    FailedNames = @($failed | Select-Object -First 5); FailedFiles = @($files); ContainerNames = @($containers | Select-Object -First 5)
+$o = [ordered]@{ Passed = $r.PassedCount; Failed = $r.FailedCount; RealFailed = $realFailed.Count; FailedBlocks = @($r.FailedBlocks).Count; FailedContainers = $containers.Count; Skipped = $r.SkippedCount; NotRun = $r.NotRunCount
+    FailedNames = @($realFailed | ForEach-Object { $_.ExpandedPath } | Select-Object -First 5); FailedFiles = @($files); ContainerNames = @($containers | Select-Object -First 5)
     FirstError = [string]$firstError; Selected = $selected }
 [System.IO.File]::WriteAllText($Out, ($o | ConvertTo-Json -Depth 4))
 '@, $utf8)
@@ -113,7 +119,7 @@ function Invoke-BastionChildPester([string]$Root, [string[]]$Files, [string]$Tag
     $nameArg = (@($FullName) | Where-Object { $_ }) -join ";"
     if (-not $fileArg) { $fileArg = "none" }
     if (-not $nameArg) { $nameArg = "none" }
-    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files $fileArg -ExcludeSystem $ex -FullName $nameArg | Out-Null
+    & $hostExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -Root $Root -Out $out -Files $fileArg -ExcludeSystem $ex -FullName $nameArg -Verdict $verdictScript | Out-Null
     if (-not (Test-Path -LiteralPath $out)) { $script:LastChildExit = $LASTEXITCODE; return $null }
     return (Get-Content -LiteralPath $out -Raw | ConvertFrom-Json)
 }
@@ -184,17 +190,16 @@ try {
             }
             if ($r -is [string] -and $r -eq "no-match") {
                 $row.Result = "Broken"; $row.CaughtBy = ("the FullName filter ({0}) selects no tests; update it to the test names as Pester lists them" -f (@($p.FullName) -join "; "))
-            } elseif ($null -eq $r) {
-                $row.Result = "Broken"; $row.CaughtBy = ("the test run did not finish (exit {0}); a crash proves nothing about the tests" -f $script:LastChildExit)
-            } elseif ([int]$r.Failed -gt 0) {
+            } elseif ((Get-BastionMutationVerdict -Result $r -ExitCode $script:LastChildExit).Result -ne "Caught") {
+                $v = Get-BastionMutationVerdict -Result $r -ExitCode $script:LastChildExit
+                $row.Result = $v.Result; $row.CaughtBy = $v.Why
+            } else {
                 $row.Result = "Caught"; $row.CaughtBy = (@($r.FailedNames) | Select-Object -First 1); $row.FirstError = [string]$r.FirstError
                 $outside = @(@($r.FailedFiles) | Where-Object { $_ -and @($p.Tests) -notcontains $_ })
                 if ($outside.Count -gt 0 -and @(@($r.FailedFiles) | Where-Object { @($p.Tests) -contains $_ }).Count -eq 0) {
                     $row.Note = ("caught only by {0}, not by the patch's own test files ({1}); update Tests in the patch list" -f ($outside -join ", "), (@($p.Tests) -join ", "))
                 }
-            } elseif ([int]$r.FailedContainers -gt 0) {
-                $row.Result = "Broken"; $row.CaughtBy = ("no test failed, but a test file could not run ({0}); that proves nothing about the tests" -f (@($r.ContainerNames) -join ", "))
-            } else { $row.Result = "Survived"; $row.CaughtBy = ("the whole suite passed ({0} tests) with this bug in place" -f $r.Passed) }
+            }
         }
         Remove-Item -LiteralPath $copy -Recurse -Force
         $row.Seconds = [int]((Get-Date) - $t0).TotalSeconds
